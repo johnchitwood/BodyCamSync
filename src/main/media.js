@@ -79,13 +79,15 @@ function summarize(file, stat, info, trackNames = []) {
     friendly: friendlyAudio((s.tags && s.tags.name) || trackNames[i], i),
     channels: s.channels,
     codec: s.codec_name,
+    codecTag: s.codec_tag_string || '',
+    handler: (s.tags && s.tags.handler_name) || '',
     rate: Number(s.sample_rate) || 0,
   }));
   const fmt = info.format || {};
   const encoder = (fmt.tags && fmt.tags.encoder) || (v && v.tags && v.tags.encoder) || '';
   const fr = (r) => { if (!r) return 0; const [a, b] = r.split('/').map(Number); return b ? a / b : 0; };
   return {
-    summaryVersion: 3,
+    summaryVersion: 4,
     path: file,
     name: path.basename(file),
     size: stat.size,
@@ -104,6 +106,13 @@ function summarize(file, stat, info, trackNames = []) {
     createdTag: (fmt.tags && fmt.tags.creation_time) || '',
   };
 }
+
+// An audio stream ffmpeg doesn't recognise (ffprobe reports its codec as missing, "none" or "unknown") can't be
+// decoded, and asking ffmpeg to decode it fails the whole extraction. Some cameras write such a track beside the
+// real ones, so those tracks are left out and reported instead.
+const isDecodable = (a) => !!a && !!a.codec && a.codec !== 'none' && a.codec !== 'unknown';
+const decodableAudio = (f) => ((f && f.audio) || []).filter(isDecodable);
+const undecodableAudio = (f) => ((f && f.audio) || []).filter((a) => !isDecodable(a));
 
 // ---------- scanning ----------
 const VIDEO_EXT = new Set(['.mp4', '.m4v', '.mov', '.mkv', '.avi', '.mts', '.m2ts', '.wmv', '.webm']);
@@ -233,4 +242,4 @@ function runFfmpeg(bin, args, { duration, onProgress, signal } = {}) {
   });
 }
 
-module.exports = { FFMPEG, FFPROBE, probe, summarize, listVideos, expandPaths, commonDir, groupFiles, runFfmpeg, proxyEncoder, parseName };
+module.exports = { FFMPEG, FFPROBE, probe, summarize, decodableAudio, undecodableAudio, listVideos, expandPaths, commonDir, groupFiles, runFfmpeg, proxyEncoder, parseName };

@@ -35,14 +35,15 @@ function projectName(folder) {
 // ---------- audio extraction ----------
 async function extractGroupAudio(g, pdir, emit, label) {
   // Use the smallest original file that has audio to minimise reads from slow drives.
-  const cands = g.files.filter((f) => f.audio.length && !f.derivative).sort((a, b) => a.size - b.size);
-  const src = cands[0] || g.files.filter((f) => f.audio.length).sort((a, b) => a.size - b.size)[0];
+  const cands = g.files.filter((f) => media.decodableAudio(f).length && !f.derivative).sort((a, b) => a.size - b.size);
+  const src = cands[0] || g.files.filter((f) => media.decodableAudio(f).length).sort((a, b) => a.size - b.size)[0];
   if (!src) return null;
   const out = path.join(pdir, 'audio', g.id);
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });
+  const audio = media.decodableAudio(src);
   const args = ['-i', src.path];
-  for (const a of src.audio) {
+  for (const a of audio) {
     args.push('-map', `0:a:${a.index}`, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-f', 'wav', path.join(out, `s${a.index}.wav`));
     // playback copy: a lossless 16-bit FLAC always; for AAC also the original track copied unchanged, which replaces
     // the FLAC if (and only if) it is verified to line up with the analysis audio along the whole recording
@@ -52,7 +53,7 @@ async function extractGroupAudio(g, pdir, emit, label) {
   await media.runFfmpeg(media.FFMPEG, args, { duration: src.duration, onProgress: (p) => emit(label, p) });
 
   const tracks = [];
-  for (const a of src.audio) {
+  for (const a of audio) {
     const wavPath = path.join(out, `s${a.index}.wav`);
     const flacPath = path.join(out, `p${a.index}.flac`);
     const m4aPath = path.join(out, `p${a.index}.m4a`);
@@ -210,7 +211,7 @@ async function analyze(folder, { emit, force = false, files: selected = null }) 
     const st = fs.statSync(p);
     const k = `${p}|${st.size}|${Math.round(st.mtimeMs)}`;
     let s = prevFiles.get(k);
-    if (s && s.summaryVersion !== 3) s = null;
+    if (s && s.summaryVersion !== 4) s = null;
     if (!s) {
       try { s = media.summarize(p, st, await media.probe(p), await readSoundTrackNames(p)); } catch (e) { s = null; }
     }
@@ -226,13 +227,21 @@ async function analyze(folder, { emit, force = false, files: selected = null }) 
   const todo = [];
   for (const g of groups) {
     const pg = prevGroups.get(g.id);
-    const src = g.files.filter((f) => f.audio.length && !f.derivative).sort((a, b) => a.size - b.size)[0] || g.files.filter((f) => f.audio.length).sort((a, b) => a.size - b.size)[0];
+    const src = g.files.filter((f) => media.decodableAudio(f).length && !f.derivative).sort((a, b) => a.size - b.size)[0] || g.files.filter((f) => media.decodableAudio(f).length).sort((a, b) => a.size - b.size)[0];
     const reusable = pg && pg.extractVersion === EXTRACT_VERSION && src && pg.sourceKey === fileKey(src) && pg.tracks && pg.tracks.every((t) => fs.existsSync(t.wav) && (t.silent || playback.playbackPath(t)));
     if (reusable) {
       // refresh display names from the (possibly newer) file summary
       pg.tracks.forEach((t) => { const a = src.audio[t.index]; if (a) { t.name = a.name; t.friendly = a.friendly; } });
       g.tracks = pg.tracks; g.audioSource = pg.audioSource; g.sourceKey = pg.sourceKey; g.extractVersion = EXTRACT_VERSION; }
     else todo.push(g);
+  }
+
+  // audio tracks no decoder exists for: left out of extraction, listed so the reviewer knows they weren't heard
+  for (const g of groups) {
+    g.skippedAudio = [];
+    for (const f of g.files) for (const a of media.undecodableAudio(f)) {
+      g.skippedAudio.push({ file: f.name, index: a.index, friendly: a.friendly, codec: a.codec || '', codecTag: a.codecTag || '', handler: a.handler || '' });
+    }
   }
 
   let finished = 0;
