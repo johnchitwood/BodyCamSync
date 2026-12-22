@@ -36,7 +36,7 @@ const tree = (d) => fs.readdirSync(d, { recursive: true }).map(String).sort().ma
   cam(path.join(A, 'cam a.mp4'), 0);
   // the second camera has an extra sound track in a format nothing can decode
   const b = path.join(A, 'cam b.mp4'); cam(b, 6, ['-map', '1:a']);
-  { const buf = fs.readFileSync(b); const at = buf.lastIndexOf('mp4a'); buf.write('zzzz', at, 'latin1'); fs.writeFileSync(b, buf); }
+  { const buf = fs.readFileSync(b); const at = buf.lastIndexOf('mp4a'); buf.write('zzzz', at, 'latin1'); buf.write('zzzz', buf.indexOf('esds', at), 'latin1'); fs.writeFileSync(b, buf); }
 
   const progress = [];
   let p = await analyze(A, { emit: (m) => progress.push(m) });
