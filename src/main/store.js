@@ -10,17 +10,33 @@ function baseDir() { return path.dirname(BASE); }
 function idFor(folder) { return crypto.createHash('sha1').update(path.resolve(folder)).digest('hex').slice(0, 12); }
 // a hand-picked set of files is its own case, identified by exactly which files were picked
 function idForFiles(files) { return crypto.createHash('sha1').update('files:' + [...files].map((f) => path.resolve(f)).sort().join('\n')).digest('hex').slice(0, 12); }
-function dir(id) { const d = path.join(BASE, id); fs.mkdirSync(d, { recursive: true }); return d; }
-function file(id) { return path.join(dir(id), 'project.json'); }
+function casePath(id) { return path.join(BASE, id); }
+function dir(id) { const d = casePath(id); fs.mkdirSync(d, { recursive: true }); return d; }
+function file(id) { return path.join(casePath(id), 'project.json'); }
+function setAsideDir() { const d = path.join(baseDir(), 'set-aside'); fs.mkdirSync(d, { recursive: true }); return d; }
+// Reviewer work kept in the case folder besides review.json (casework.json, findings.json, …)
+const isWorkFile = (n) => /^[a-z][a-z-]*\.json$/.test(n) && n !== 'project.json' && n !== 'review.json';
+function workFiles(id) { try { return fs.readdirSync(casePath(id)).filter(isWorkFile); } catch (_) { return []; } }
+function ids() { try { return fs.readdirSync(BASE, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch (_) { return []; } }
 
 function load(id) {
   try { return JSON.parse(fs.readFileSync(file(id), 'utf8')); } catch (_) { return null; }
 }
 function save(id, project) {
+  dir(id);
   project.updatedAt = Date.now();
   const tmp = file(id) + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(project));
   fs.renameSync(tmp, file(id));
+}
+// Change a few fields of a case. It is read again right before writing, so a long-running job can never put back
+// an old copy of something the user changed in the meantime.
+function update(id, fn) {
+  const p = load(id);
+  if (!p) return false;
+  fn(p);
+  save(id, p);
+  return true;
 }
 function recents() {
   const out = [];
@@ -31,7 +47,8 @@ function recents() {
     const p = load(e.name);
     if (p && p.folder) out.push({ id: p.id, folder: p.folder, name: p.name, updatedAt: p.updatedAt || 0, cameras: (p.groups || []).length, exists: fs.existsSync(p.folder), selection: p.selection || null, cacheBytes: dirBytes(path.join(BASE, e.name)), proxyBytes: dirBytes(path.join(BASE, e.name, 'proxies')), audioBytes: dirBytes(path.join(BASE, e.name, 'audio')) });
   }
-  return out.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12);
+  // the newest twelve, plus every older case whose folder is missing, so its work can still be located
+  return out.sort((a, b) => b.updatedAt - a.updatedAt).filter((r, i) => i < 12 || !r.exists);
 }
 function dirBytes(d) {
   let total = 0;
@@ -46,4 +63,4 @@ function cacheBytes(id) {
   return total;
 }
 
-module.exports = { init, baseDir, idFor, idForFiles, dir, load, save, recents, cacheBytes };
+module.exports = { init, baseDir, idFor, idForFiles, casePath, setAsideDir, isWorkFile, workFiles, ids, dir, load, save, update, recents, cacheBytes };

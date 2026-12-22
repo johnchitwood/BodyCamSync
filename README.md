@@ -56,6 +56,17 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
   with the mouse wheel; Shift+wheel pans time. Files that don't follow a known naming pattern get short labels made
   from what differs between them.
 
+## Keeping work safe
+
+- A case is stored by its folder path. If the folder is moved, renamed or copied, the app recognises the videos by name and
+  size and offers to bring the work along; Recent → "Locate…" does the same by hand (`src/main/relink.js`).
+- File → "Back Up This Case's Work…" saves transcripts, corrections, names and sync adjustments (no video) in one file;
+  "Restore Work from a Backup…" loads it into the open case. Dated copies of the corrections are also kept in the case's
+  `backups` folder, and a damaged `review.json` falls back to the newest good copy.
+- Anything in the folder that could not be opened is listed in the Files tab and counted in the title bar.
+- Transcript lines that look like noise (stock phrases, one line repeated) are shown marked "Check audio", not removed.
+- `npm test` checks all of this.
+
 ## Playback audio
 
 - Sync, transcripts and speaker detection use a 16 kHz analysis copy of each audio track (`s*.wav`).

@@ -94,10 +94,10 @@ async function hashFiles(projectId, emit) {
   const files = project.groups.flatMap((g) => g.files);
   const total = files.reduce((p, f) => p + f.size, 0);
   let doneBytes = 0;
-  project.hashes = project.hashes || {};
+  const known = project.hashes || {};
   for (const f of files) {
     if (ac.signal.aborted) break;
-    const cur = project.hashes[f.path];
+    const cur = known[f.path];
     if (cur && cur.size === f.size && cur.mtimeMs === f.mtimeMs) { doneBytes += f.size; emit({ path: f.path, state: 'cached', overall: doneBytes / total }); continue; }
     emit({ path: f.path, state: 'running', pct: 0, overall: doneBytes / total });
     try {
@@ -116,8 +116,8 @@ async function hashFiles(projectId, emit) {
         rs.on('end', () => resolve(h.digest('hex')));
       });
       doneBytes += f.size;
-      project.hashes[f.path] = { sha256: sha, size: f.size, mtimeMs: f.mtimeMs, at: Date.now() };
-      store.save(projectId, project);
+      // only the fingerprint is written; sync adjustments and settings changed meanwhile stay as they are
+      store.update(projectId, (p) => { p.hashes = { ...(p.hashes || {}), [f.path]: { sha256: sha, size: f.size, mtimeMs: f.mtimeMs, at: Date.now() } }; });
       emit({ path: f.path, state: 'done', sha256: sha, overall: doneBytes / total });
     } catch (e) {
       emit({ path: f.path, state: e.message === 'cancelled' ? 'cancelled' : 'error', error: e.message });
