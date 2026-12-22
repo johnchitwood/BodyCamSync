@@ -54,6 +54,9 @@
       this.fit();
     }
     setMarks(times) { this.marks = times || []; this.dirty = true; }
+    setNotes(list) { this.notes = list || []; this.dirty = true; }          // bookmarks
+    setRange(a, b) { this.range = a == null && b == null ? null : [a, b]; this.dirty = true; } // clip start and end
+    setClock(fn) { this.clock = fn; this.dirty = true; }                   // (T) => time of day, or null
     fit() { this.v0 = 0; this.v1 = Math.max(1, this.engine.duration); this.dirty = true; }
     invalidate() { this.dirty = true; }
 
@@ -253,6 +256,27 @@
         ctx.fillStyle = 'rgba(255,255,255,.2)'; ctx.beginPath(); ctx.roundRect(W - 6, ty, 3, th, 2); ctx.fill();
       }
 
+      // clip range
+      if (this.range) {
+        const [a, b] = this.range;
+        const xa = clamp(this.t2x(a == null ? b : a), left, right), xb = clamp(this.t2x(b == null ? a : b), left, right);
+        if (a != null && b != null && xb > xa) { ctx.fillStyle = 'rgba(241, 223, 118, .14)'; ctx.fillRect(xa, RULER, xb - xa, H - RULER); }
+        ctx.fillStyle = '#f1df76';
+        for (const [t, dir] of [[a, 1], [b, -1]]) {
+          if (t == null || t < this.v0 || t > this.v1) continue;
+          const x = Math.round(this.t2x(t));
+          ctx.fillRect(x - 0.5, RULER, 1, H - RULER); ctx.fillRect(dir > 0 ? x : x - 5, RULER, 5, 2); ctx.fillRect(dir > 0 ? x : x - 5, H - 2, 5, 2);
+        }
+      }
+
+      // bookmarks: a small ribbon on the ruler
+      for (const n of this.notes || []) {
+        if (n.t < this.v0 || n.t > this.v1) continue;
+        const x = Math.round(this.t2x(n.t));
+        ctx.fillStyle = text;
+        ctx.beginPath(); ctx.moveTo(x - 4, RULER - 12); ctx.lineTo(x + 4, RULER - 12); ctx.lineTo(x + 4, RULER - 1); ctx.lineTo(x, RULER - 4); ctx.lineTo(x - 4, RULER - 1); ctx.closePath(); ctx.fill();
+      }
+
       // search matches
       if (this.marks && this.marks.length) {
         ctx.fillStyle = '#f5d06a';
@@ -267,7 +291,7 @@
       if (this.hover && !this.dragging) {
         ctx.strokeStyle = 'rgba(255,255,255,.18)';
         ctx.beginPath(); ctx.moveTo(Math.round(this.hover.x) + 0.5, RULER); ctx.lineTo(Math.round(this.hover.x) + 0.5, H); ctx.stroke();
-        const label = fmt(this.hover.t, true);
+        const label = fmt(this.hover.t, true) + (this.clock ? '  ·  ' + this.clock(this.hover.t) : '');
         ctx.font = '500 11px "Public Sans", system-ui, sans-serif';
         const tw = ctx.measureText(label).width + 12;
         const bx = clamp(this.hover.x - tw / 2, left, W - tw - 4);

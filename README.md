@@ -43,6 +43,11 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
   to any file. They follow the transcript as edited, each camera shows only what its own microphone heard, and timing is
   per transcript line (about a second). A name appears only after a reviewer assigns the voice to a person; machine-grouped
   voices show as "Speaker N" marked UNCONFIRMED.
+- Languages: each microphone can be transcribed in its own language (Transcript tab → Language), or detected automatically
+  (one language per recording). Each language keeps its own transcript and corrections. The model writes down the language
+  spoken; it does not translate, and it has no Hmong, Karen or Oromo.
+- Word export: the whole transcript, or selected lines with `page:line` cites. Deleted lines have no line number, so showing
+  them does not change any cite.
 - Export (`.txt`) lists speakers and ends with the original machine text of every edited line.
 - Models and caches: `~/Library/Application Support/BodyCamSync/models/` and `.../projects/<id>/`.
 
@@ -55,6 +60,22 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
 - Drag the bar above the timeline to resize it (double-click: fit every camera). With many cameras the lanes scroll
   with the mouse wheel; Shift+wheel pans time. Files that don't follow a known naming pattern get short labels made
   from what differs between them.
+
+## Notes, exhibits, and checks
+
+- **Bookmarks and notes** (Notes tab, or M) are tied to a camera and a moment in its file, so a later sync adjustment does not
+  move them. They export to Word as attorney work product and are never put into a clip, a still or its record.
+- **Time of day** shows beside elapsed time only after the reviewer confirms it at a known moment. File names are offered as a
+  starting value (good to the minute). Exports state where the time came from. It does not adjust for a daylight-saving change
+  in the middle of a recording.
+- **Clips and stills** (I and O set the start and end) are always made from the original file, not a local copy. "Exact" re-encodes
+  so both ends are precise and can add a caption strip below the picture; "Unaltered copy" copies the data without re-encoding
+  and starts at the keyframe before the chosen point. A record beside each one lists the source, times, method and
+  fingerprints. Clips can't be saved over an original or into the case's video folder.
+- **Re-check** (Files tab) reads every original again and compares it with the first fingerprint recorded. The first one is never
+  replaced, so a changed file is reported every time. The result can be saved as a Word report.
+- **Search all cases** (front screen, or File menu) covers transcripts as corrected, speaker names, officers, file names and bookmarks.
+- All of this is stored per case in `casework.json`, beside `review.json`.
 
 ## Playback audio
 
@@ -69,7 +90,7 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
 
 ## Keys
 
-Space play/pause · ← → one frame · ⇧← ⇧→ one second · J / L ten seconds · 1-9 switch camera · Tab next · G grid/single · C captions
+Space play/pause · ← → one frame · ⇧← ⇧→ one second · J / L ten seconds · 1-9 switch camera · Tab next · G grid/single · C captions · M bookmark · I / O clip start and end · Ctrl+Shift+F search all cases
 
 ## Layout
 

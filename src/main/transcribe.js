@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const store = require('./store');
+const casework = require('./casework');
 
 const MODEL_NAME = 'ggml-large-v3-turbo-q5_0.bin';
 const MODEL_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/' + MODEL_NAME;
@@ -139,7 +140,7 @@ function clean(segs) {
     if (NOISE.some((re) => re.test(s.text))) { dropped++; continue; }
     const prev = out[out.length - 1];
     const prev2 = out[out.length - 2];
-    const norm = (t) => t.toLowerCase().replace(/[^a-z0-9 ]/g, '').trim();
+    const norm = (t) => t.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '').trim();
     if (prev && norm(prev.text) === norm(s.text) && prev2 && norm(prev2.text) === norm(s.text)) { dropped++; continue; } // repetition loop
     out.push(s);
   }
@@ -190,12 +191,12 @@ function runEngine(attempt, args, onProgress, signal) {
   });
 }
 
-async function transcribeWav(wav, onProgress, signal, onDevice) {
+async function transcribeWav(wav, lang, onProgress, signal, onDevice) {
   const st = status();
   if (!st.engine) throw new Error('The transcription engine is not installed.');
   if (!st.model) throw new Error('The speech model has not been downloaded yet.');
   const tmpBase = path.join(path.dirname(wav), 'tr_' + path.basename(wav, '.wav'));
-  const args = ['-m', st.model, '-f', wav, '-l', 'en', '--output-json-full', '--output-file', tmpBase, '--print-progress', '--max-context', '0', '--suppress-nst', '--max-len', '110', '--split-on-word', '-t', '6'];
+  const args = ['-m', st.model, '-f', wav, '-l', lang, '--output-json-full', '--output-file', tmpBase, '--print-progress', '--max-context', '0', '--suppress-nst', '--max-len', '110', '--split-on-word', '-t', '6'];
   if (st.vad) args.push('--vad', '--vad-model', st.vad);
   const plan = attempts();
   let lastErr = null;
@@ -229,8 +230,13 @@ function trackList(project) {
   return out;
 }
 
-function cachePath(projectId, g, t) { const d = path.join(store.dir(projectId), 'transcripts'); fs.mkdirSync(d, { recursive: true }); return path.join(d, `${g.id}_${t.index}.json`); }
-function trackKey(t) { let sz = 0; try { sz = fs.statSync(t.wav).size; } catch (_) { /* ignore */ } return `${CACHE_VERSION}|${MODEL_NAME}|${sz}`; }
+// Each microphone has one chosen language (English unless changed). Transcripts in other languages are kept in their
+// own files, with their own corrections, so switching back and forth never loses either one.
+const langCode = (v) => (/^(auto|[a-z]{2,3})$/.test(String(v || '')) ? String(v) : 'en');
+function langOf(langs, g, t) { return langCode((langs || {})[`${g.id}_${t.index}`]); }
+const editKey = (groupId, track, lang) => `${groupId}_${track}${lang && lang !== 'en' ? '@' + lang : ''}`;
+function cachePath(projectId, g, t, lang) { const d = path.join(store.dir(projectId), 'transcripts'); fs.mkdirSync(d, { recursive: true }); return path.join(d, `${g.id}_${t.index}${lang === 'en' ? '' : '.' + lang}.json`); }
+function trackKey(t, lang) { let sz = 0; try { sz = fs.statSync(t.wav).size; } catch (_) { /* ignore */ } return `${CACHE_VERSION}|${MODEL_NAME}|${sz}${lang === 'en' ? '' : '|' + lang}`; }
 
 async function transcribeProject(projectId, emit) {
   if (current) return;
@@ -239,22 +245,24 @@ async function transcribeProject(projectId, emit) {
   const ac = new AbortController();
   current = { ac };
   const list = trackList(project);
+  const { langs } = casework.load(projectId);
   const totalDur = list.reduce((a, { g }) => a + (g.files[0].duration || 0), 0) || 1;
   let doneDur = 0;
   try {
     for (const { g, t } of list) {
       if (ac.signal.aborted) break;
-      const file = cachePath(projectId, g, t);
+      const lang = langOf(langs, g, t);
+      const file = cachePath(projectId, g, t, lang);
       const dur = g.files[0].duration || 0;
       let cached = null;
       try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { /* none */ }
-      if (cached && cached.key === trackKey(t)) { doneDur += dur; emit({ groupId: g.id, track: t.index, state: 'done', overall: doneDur / totalDur, cached: true }); continue; }
+      if (cached && cached.key === trackKey(t, lang)) { doneDur += dur; emit({ groupId: g.id, track: t.index, state: 'done', overall: doneDur / totalDur, cached: true }); continue; }
       emit({ groupId: g.id, track: t.index, state: 'running', pct: 0, overall: doneDur / totalDur });
       try {
         let device = null;
-        const json = await transcribeWav(t.wav, (p) => emit({ groupId: g.id, track: t.index, state: 'running', pct: p, overall: (doneDur + dur * p) / totalDur, device }), ac.signal, (d) => { device = d; });
+        const json = await transcribeWav(t.wav, lang, (p) => emit({ groupId: g.id, track: t.index, state: 'running', pct: p, overall: (doneDur + dur * p) / totalDur, device }), ac.signal, (d) => { device = d; });
         const { segments, dropped } = clean(parseWhisperJson(json));
-        fs.writeFileSync(file, JSON.stringify({ key: trackKey(t), model: MODEL_NAME, at: Date.now(), device: device && device.name, dropped, segments }));
+        fs.writeFileSync(file, JSON.stringify({ key: trackKey(t, lang), model: MODEL_NAME, lang, heard: (json.result && json.result.language) || null, at: Date.now(), device: device && device.name, dropped, segments }));
         doneDur += dur;
         emit({ groupId: g.id, track: t.index, state: 'done', overall: doneDur / totalDur, device });
       } catch (e) {
@@ -273,14 +281,16 @@ function getTranscripts(projectId) {
   const project = store.load(projectId);
   if (!project) return { tracks: [] };
   const tracks = [];
+  const { langs } = casework.load(projectId);
   for (const { g, t } of trackList(project)) {
+    const lang = langOf(langs, g, t);
     try {
-      const c = JSON.parse(fs.readFileSync(cachePath(projectId, g, t), 'utf8'));
-      if (c.key === trackKey(t)) tracks.push({ groupId: g.id, track: t.index, friendly: t.friendly, key: c.key, segments: c.segments, dropped: c.dropped });
+      const c = JSON.parse(fs.readFileSync(cachePath(projectId, g, t, lang), 'utf8'));
+      if (c.key === trackKey(t, lang)) tracks.push({ groupId: g.id, track: t.index, lang, heard: c.heard || null, friendly: t.friendly, key: c.key, segments: c.segments, dropped: c.dropped });
     } catch (_) { /* not transcribed yet */ }
   }
   const audioMinutes = Math.round(trackList(project).reduce((a, { g }) => a + (g.files[0].duration || 0), 0) / 60);
   return { tracks, expected: trackList(project).length, audioMinutes, running: !!current };
 }
 
-module.exports = { deviceFromLog, status, downloadModels, transcribeProject, cancel, getTranscripts };
+module.exports = { editKey, clean, deviceFromLog, status, downloadModels, transcribeProject, cancel, getTranscripts };
