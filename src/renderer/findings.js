@@ -290,7 +290,7 @@
     const each = (sel, fn) => $$(sel, p).forEach((b) => { b.onclick = () => fn(b); });
     const go = (t, camId, play) => { e.seek(Math.max(0, t), { precise: true }); if (camId) C().selectCam(camId); if (play && !e.playing) e.play(); };
 
-    each('[data-view]', (b) => { F.view = b.dataset.view; $('#panel').scrollTop = 0; C().renderPanel(); });
+    each('[data-view]', (b) => { F.view = b.dataset.view; p.scrollTop = 0; C().renderPanel(); });
     on('#an-export', async () => { const r = await bcs.invoke('findings:export', `Analysis - ${s.project.name}.txt`, exportText()); if (!r.ok) C().toast('The notes could not be saved: ' + r.error, 8000); else if (r.data) C().toast('Notes saved'); });
     on('#an-totr', () => window.BCS.app.selectTab('transcript'));
 
@@ -348,5 +348,8 @@
     if (typing) { const el = document.getElementById(typing.id); if (el) { el.value = typing.v; el.focus(); el.setSelectionRange(typing.a, typing.b); } }
   }
 
-  window.BCS.findings = { open, panel, F, gapList, moments, events, exportText, addEvent, make };
+  function render(p) { const y = p.scrollTop; panel(p); p.scrollTop = y; }
+  function linesChanged() { if (C() && S().project && F.view === 'moments') refresh(); }
+
+  window.BCS.findings = { open, render, linesChanged, F, gapList, moments, events, exportText, addEvent, make };
 })();

@@ -8,7 +8,7 @@
     "start": "electron .",
     "pack": "electron-builder --dir",
     "icon": "electron scripts/make-icon.js",
-    "smoke": "node scripts/smoke.js && node scripts/check-analysis.js",
+    "smoke": "node scripts/smoke.js",
     "pack:win": "electron-builder --win dir --x64",
     "dist:win": "electron-builder --win nsis zip --x64 --publish never"
   },

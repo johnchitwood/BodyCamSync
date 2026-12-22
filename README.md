@@ -56,26 +56,6 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
   with the mouse wheel; Shift+wheel pans time. Files that don't follow a known naming pattern get short labels made
   from what differs between them.
 
-## Analysis tab
-
-What you enter here (timed events, confirmed or dismissed moments) is kept in `findings.json` for the case. The file is
-created only when you enter something. "Save notes…" writes everything on the tab to a text file.
-
-- **Gaps** (`src/shared/gaps.js`, `soundCheck` in `src/main/findings.js`): cameras that start late, stop early or were stopped
-  and restarted (5 s or more), and sound tracks that go silent for 2 s or more. "No sound" means the samples are
-  essentially zero; "Almost no sound" means nearly zero on a track that is normally much louder. Each entry says which
-  other cameras were recording, and with sound. Silence is hatched red on the timeline. The app cannot tell why a track is silent.
-- **Moments** (`src/shared/keymoments.js`): phrase rules run over the transcript, including your corrections, for Miranda
-  warnings, invoking a right, consent requests, arrest and free-to-leave talk, commands, and sobriety or breath tests. English only. These
-  are suggestions to confirm or dismiss; a phrase the transcript missed will not appear.
-- **Timer**: mark events on the video and read the time between any two. Events are stored as a camera plus its own file time, so
-  they follow later sync adjustments. Times taken from the transcript are shown as "about".
-- **Listening** (`src/main/listening.js`, `denoise.js`): makes a filtered copy of a camera's sound with steady noise turned
-  down by at most about 18 dB. It has the same length and timing as the original sound. It is never used for sync or transcripts, a case always
-  opens on the original sound, and each picture says "Filtered sound" while a copy is playing.
-
-`node scripts/check-analysis.js` checks this logic (it is part of `npm run smoke`).
-
 ## Playback audio
 
 - Sync, transcripts and speaker detection use a 16 kHz analysis copy of each audio track (`s*.wav`).
@@ -97,6 +77,26 @@ Space play/pause · ← → one frame · ⇧← ⇧→ one second · J / L ten s
     src/preload   safe bridge to the renderer
     src/renderer  UI: engine (playback), timeline, app (views/panels)
     scripts       make-icon.js
+
+## Analysis tab
+
+What you enter here (timed events, confirmed or dismissed moments) is kept in `findings.json` for the case. The file is
+created only when you enter something. "Save notes…" writes everything on the tab to a text file.
+
+- **Gaps** (`src/shared/gaps.js`, `soundCheck` in `src/main/findings.js`): cameras that start late, stop early or were stopped
+  and restarted (5 s or more), and sound tracks that go silent for 2 s or more. "No sound" means the samples are
+  essentially zero; "Almost no sound" means nearly zero on a track that is normally much louder. Each entry says which
+  other cameras were recording, and with sound. Silence is hatched red on the timeline. The app cannot tell why a track is silent.
+- **Moments** (`src/shared/keymoments.js`): phrase rules run over the transcript, including your corrections, for Miranda
+  warnings, invoking a right, consent requests, arrest and free-to-leave talk, commands, and sobriety or breath tests. English only. These
+  are suggestions to confirm or dismiss; a phrase the transcript missed will not appear.
+- **Timer**: mark events on the video and read the time between any two. Events are stored as a camera plus its own file time, so
+  they follow later sync adjustments. Times taken from the transcript are shown as "about".
+- **Listening** (`src/main/listening.js`, `denoise.js`): makes a filtered copy of a camera's sound with steady noise turned
+  down by at most about 18 dB. It has the same length and timing as the original sound. It is never used for sync or transcripts, a case always
+  opens on the original sound, and each picture says "Filtered sound" while a copy is playing.
+
+`node scripts/check-analysis.js` checks this logic (it is part of `npm run smoke`).
 
 ## Design
 

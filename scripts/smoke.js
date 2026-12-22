@@ -36,6 +36,10 @@ try {
   ok('commonDir', common === odd, common);
   if (process.platform === 'win32') ok('commonDir keeps a drive root', media.commonDir(['C:\\a.mp4', 'C:\\b.mp4']) === 'C:\\');
 
+  // Analysis tab logic (gaps, key moments, listening filter)
+  try { execFileSync(process.execPath, [path.join(__dirname, 'check-analysis.js')], { stdio: 'pipe' }); ok('analysis checks', true); }
+  catch (e) { ok('analysis checks', false, String(e.stdout || e.message).split('\n').filter((x) => /^FAIL/.test(x)).join('; ')); }
+
   // Speech engine
   require('../src/main/store').init(path.join(tmp, 'userdata')); // the app normally does this at start-up
   const t = require('../src/main/transcribe');

@@ -379,14 +379,14 @@
     layoutStage();
     selectTab(S.tab);
     updateTransport();
+    window.BCS.findings.open();
     S.engine.seek(0);
     loadRecents();
     updateTags();
     S.engine.on('source', updateTags);
     TX().reset();
     CC().reset();
-    window.BCS.findings.open();
-    TX().load().then(() => { if (S.tab !== 'cameras') renderPanel(); CC().refresh(); updateTransport(); });
+    TX().load().then(() => { if (S.tab === 'transcript' || S.tab === 'playback') renderPanel(); CC().refresh(); updateTransport(); });
     if (!S._trWired) { S._trWired = true; S.engine.on('time', throttle(() => TX().markNow(false), 250)); }
     // Make local copies in the background (they make seeking instant), and measure seek speed meanwhile.
     if (S.autoProxies) setTimeout(() => { if (S.project === project) maybeAutoProxies(); }, 2500);
@@ -571,8 +571,9 @@
   const renderPanel = throttle(() => {
     const p = $('#panel');
     if (!S.project) return;
+    if (S.tab === 'analysis') { window.BCS.findings.render(p); return; }
     const scroll = p.scrollTop;
-    ({ cameras: panelCameras, transcript: (el) => TX().panel(el), analysis: (el) => window.BCS.findings.panel(el), sync: panelSync, playback: panelPlayback, files: panelFiles }[S.tab])(p);
+    ({ cameras: panelCameras, transcript: (el) => TX().panel(el), sync: panelSync, playback: panelPlayback, files: panelFiles }[S.tab])(p);
     p.scrollTop = scroll;
   }, 120);
 
