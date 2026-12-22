@@ -108,13 +108,20 @@ function linkTree(from, to) {
     else { try { fs.linkSync(a, b); } catch (_) { /* made again when needed */ } }
   }
 }
+// Plain recursive copy. fs.cpSync is avoided: on Windows some Node versions end the whole process, with no error,
+// when a path contains an accented letter.
+function copyTree(from, to) {
+  if (!fs.statSync(from).isDirectory()) { fs.copyFileSync(from, to); return; }
+  fs.mkdirSync(to, { recursive: true });
+  for (const n of fs.readdirSync(from)) copyTree(path.join(from, n), path.join(to, n));
+}
 const BIG = new Set(['audio', 'proxies', 'staging']);
 function copyCase(from, to) {
   fs.mkdirSync(to, { recursive: true });
   for (const name of fs.readdirSync(from)) {
     if (name === 'staging') continue;
     if (BIG.has(name)) linkTree(path.join(from, name), path.join(to, name));
-    else fs.cpSync(path.join(from, name), path.join(to, name), { recursive: true });
+    else copyTree(path.join(from, name), path.join(to, name));
   }
 }
 
@@ -147,4 +154,4 @@ function adopt(oldId, { newId, folder, selection = null, files }) {
   return { moved };
 }
 
-module.exports = { describe, caseFiles, findEarlierCase, matchCount, adopt, sameFolder, hasReviewWork };
+module.exports = { copyTree, describe, caseFiles, findEarlierCase, matchCount, adopt, sameFolder, hasReviewWork };
