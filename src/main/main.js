@@ -15,6 +15,11 @@ const transcribe = require('./transcribe');
 const speakers = require('./speakers');
 const review = require('./review');
 const updater = require('./updater');
+const casework = require('./casework');
+const exhibits = require('./exhibits');
+const verify = require('./verify');
+const docs = require('./docs');
+const search = require('./search');
 const relink = require('./relink');
 const backup = require('./backup');
 
@@ -78,6 +83,7 @@ function fileItems(withRecents) {
       ? recents.map((r) => ({ label: r.name.replace(/&/g, '&&'), click: () => send('menu:openRecent', r.selection || r.folder) }))
       : [{ label: 'No recent cases', enabled: false }] }] : []),
     { type: 'separator' },
+    { label: 'Search All Cases…', accelerator: 'CmdOrCtrl+Shift+F', click: () => send('menu:searchAll') },
     { label: 'Back Up This Case’s Work…', click: () => send('menu:backup') },
     { label: 'Restore Work from a Backup…', click: () => send('menu:restore') },
     { type: 'separator' }, IS_MAC ? { role: 'close' } : { role: 'quit', label: 'Exit', accelerator: 'Alt+F4' },
@@ -119,7 +125,7 @@ app.whenReady().then(() => {
   updater.init(() => win);
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
-app.on('window-all-closed', () => { jobs.cancelProxies(); jobs.cancelHash(); app.quit(); });
+app.on('window-all-closed', () => { jobs.cancelProxies(); jobs.cancelHash(); verify.cancel(); exhibits.cancel(); app.quit(); });
 
 // ---------- IPC ----------
 ipcMain.handle('dialog:openFolder', async () => {
@@ -150,7 +156,7 @@ let openId = null; // the case now on screen
 // Work still running for a case would hold its files open while they are being moved.
 async function stopJobs(id) {
   if (id !== openId) return;
-  transcribe.cancel(); speakers.cancel(); jobs.cancelProxies(); jobs.cancelHash();
+  transcribe.cancel(); speakers.cancel(); jobs.cancelProxies(); jobs.cancelHash(); verify.cancel(); exhibits.cancel();
   await new Promise((r) => setTimeout(r, 600));
 }
 
@@ -276,7 +282,11 @@ ipcMain.handle('proxy:build', (_e, id, groupId, angle) => { jobs.buildProxy(id, 
 ipcMain.handle('proxy:cancel', () => { jobs.cancelProxies(); return true; });
 ipcMain.handle('proxy:remove', (_e, id) => { jobs.removeProxies(id); return true; });
 ipcMain.handle('disk:free', () => ({ free: jobs.freeBytes() }));
-ipcMain.handle('hash:start', (_e, id) => { jobs.hashFiles(id, (m) => send('hash:progress', m)); return true; });
+ipcMain.handle('hash:start', (_e, id) => {
+  verify.seed(id); // keep the first fingerprint of every file, even if the file has changed since
+  jobs.hashFiles(id, (m) => { if (m.state === 'finished') verify.seed(id); send('hash:progress', m); });
+  return true;
+});
 ipcMain.handle('hash:cancel', () => { jobs.cancelHash(); return true; });
 ipcMain.handle('transcript:status', () => transcribe.status());
 ipcMain.handle('transcript:get', (_e, id) => transcribe.getTranscripts(id));
@@ -296,6 +306,46 @@ ipcMain.handle('transcript:export', async (_e, suggested, text) => {
   fs.writeFileSync(r.filePath, text, 'utf8');
   return r.filePath;
 });
+// ---------- case work: notes, time of day, languages ----------
+const okId = (id) => /^[a-f0-9]{8,16}$/.test(String(id));
+ipcMain.handle('casework:get', (_e, id) => (okId(id) ? casework.load(id) : null));
+ipcMain.handle('casework:set', (_e, id, part, value) => okId(id) && casework.setPart(id, part, value));
+ipcMain.handle('search:all', (_e, q) => search.searchAll(q));
+
+// ---------- fingerprint re-check ----------
+ipcMain.handle('verify:start', (_e, id) => (okId(id) ? verify.check(id, (m) => send('verify:progress', m)) : null));
+ipcMain.handle('verify:cancel', () => { verify.cancel(); return true; });
+
+// ---------- exhibits and Word documents ----------
+const safeName = (s) => String(s || 'Export').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/[. ]+$/, '').slice(0, 150);
+let exportDir = null; // exports go back to the last folder used
+async function askSave(title, suggested, name, ext) {
+  const r = await dialog.showSaveDialog(win, { title, defaultPath: path.join(exportDir || app.getPath('documents'), safeName(suggested)), filters: [{ name, extensions: [ext] }] });
+  if (r.canceled || !r.filePath) return null;
+  exportDir = path.dirname(r.filePath);
+  return path.extname(r.filePath).toLowerCase() === '.' + ext ? r.filePath : r.filePath + '.' + ext;
+}
+const attempt = async (fn) => { try { return await fn(); } catch (e) { return { error: e.message === 'cancelled' ? 'cancelled' : String((e && e.message) || e) }; } };
+ipcMain.handle('exhibit:dims', (_e, id, camId, angle) => attempt(() => exhibits.dimsFor(id, camId, angle)));
+// Ask where to save first (only when needed), then make the exhibit. `ext` is the source's own type for an unaltered copy.
+ipcMain.handle('exhibit:save', async (_e, id, kind, suggested, ext) => attempt(async () => {
+  if (!okId(id) || !/^[a-z0-9]{2,5}$/.test(String(ext))) return null;
+  const dest = DEBUG && process.env.BCS_SAVE_DIR ? path.join(process.env.BCS_SAVE_DIR, safeName(suggested)) : await askSave(kind === 'clip' ? 'Save clip' : 'Save still image', suggested, kind === 'clip' ? 'Video' : 'PNG image', ext);
+  if (!dest) return null;
+  const bad = exhibits.badDestination(store.load(id), dest, kind === 'clip');
+  if (bad) throw new Error(bad);
+  return { dest };
+}));
+ipcMain.handle('exhibit:clip', (_e, id, dest, opts) => attempt(() => exhibits.clip(id, dest, opts, (m) => send('exhibit:progress', m), app.getVersion())));
+ipcMain.handle('exhibit:still', (_e, id, dest, opts) => attempt(() => exhibits.still(id, dest, opts, app.getVersion())));
+ipcMain.handle('exhibit:cancel', () => { exhibits.cancel(); return true; });
+ipcMain.handle('doc:save', (_e, suggested, model) => attempt(async () => {
+  const dest = DEBUG && process.env.BCS_SAVE_DIR ? path.join(process.env.BCS_SAVE_DIR, safeName(suggested)) : await askSave('Save Word document', suggested, 'Word document', 'docx');
+  if (!dest) return null;
+  fs.writeFileSync(dest, await docs.build(model));
+  return { file: dest };
+}));
+
 // Kept for older renderers; the window buttons now keep one fixed, high-contrast colour.
 ipcMain.handle('ui:chrome', () => true);
 // Windows/Linux: the File and Help buttons in our title bar open these menus just below themselves.
