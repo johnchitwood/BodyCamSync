@@ -1,6 +1,8 @@
 'use strict';
 // Builds "BodyCamSync Test" for Windows: installs beside the regular app, keeps its own data and never updates itself.
 //   npm run dist:win:test          (TEST_NUMBER sets the last part of the version, e.g. 0.3.0-test.7)
+const fs = require('fs');
+const path = require('path');
 const { build, Platform, Arch } = require('electron-builder');
 const base = require('../package.json').build;
 
@@ -16,9 +18,12 @@ const config = {
   nsis: { ...base.nsis, shortcutName: name, uninstallDisplayName: name, artifactName: 'BodyCamSync-TEST-Setup.${ext}', differentialPackage: false },
 };
 
-module.exports = { config };
 if (require.main === module) {
-  const dir = process.argv.includes('--dir');
-  const targets = process.platform === 'linux' ? Platform.LINUX.createTarget('dir', Arch.x64) : Platform.WINDOWS.createTarget(dir ? 'dir' : ['nsis', 'zip'], Arch.x64);
-  build({ targets, config, publish: 'never' }).then((f) => console.log(f.join('\n'))).catch((e) => { console.error(e); process.exit(1); });
+  // Handed over as a file, which replaces the "build" section of package.json. Given as an object it would be merged
+  // with that section, listing the speech engines twice, and the two copies would collide on Windows.
+  const file = path.join(__dirname, '..', 'dist', 'test-build.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(config, null, 2));
+  const targets = Platform.WINDOWS.createTarget(process.argv.includes('--dir') ? 'dir' : ['nsis', 'zip'], Arch.x64);
+  build({ targets, config: file, publish: 'never' }).then((f) => console.log(f.join('\n'))).catch((e) => { console.error(e); process.exit(1); });
 }
