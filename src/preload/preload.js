@@ -6,7 +6,7 @@ const arg = (name) => {
   const a = process.argv.find((x) => x.startsWith(`--${name}=`));
   return a ? a.slice(name.length + 3) : '';
 };
-const EVENTS =['analysis:progress', 'proxy:progress', 'hash:progress', 'transcript:progress', 'transcript:model', 'speakers:progress', 'speakers:model', 'menu:open', 'menu:openFiles', 'menu:openRecent', 'menu:backup', 'menu:restore', 'compact:progress', 'menu:searchAll', 'verify:progress', 'exhibit:progress', 'vision:progress', 'vision:model'];
+const EVENTS =['analysis:progress', 'proxy:progress', 'hash:progress', 'transcript:progress', 'transcript:model', 'speakers:progress', 'speakers:model', 'menu:open', 'menu:openFiles', 'menu:openRecent', 'menu:backup', 'menu:restore', 'compact:progress', 'menu:searchAll', 'verify:progress', 'exhibit:progress', 'cases:copied', 'vision:progress', 'vision:model'];
 
 // Analysis tab
 INVOKE.push('findings:get', 'findings:save', 'findings:sound', 'findings:export', 'listening:status', 'listening:build', 'listening:cancel', 'listening:remove');
@@ -25,5 +25,6 @@ contextBridge.exposeInMainWorld('bcs', {
   pathForFile: (file) => webUtils.getPathForFile(file),
   platform: arg('bcs-platform') || process.platform,
   debug: arg('bcs-debug') === '1',
+  test: arg('bcs-test') === '1',
   autotest: arg('bcs-autotest') || '',
 });

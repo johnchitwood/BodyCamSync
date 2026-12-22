@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const store = require('./store');
 const review = require('./review');
+const verify = require('./verify');
 
 const FORMAT = 'bodycamsync-case-backup';
 const KINDS = ['transcripts', 'speakers'];
@@ -13,6 +14,7 @@ const SAFE = /^[a-f0-9]{10}_\d+[A-Za-z0-9_.-]*\.json$/; // <camera id>_<track>.j
 function build(id, appVersion) {
   const p = store.load(id);
   if (!p) throw new Error('This case could not be read.');
+  verify.seed(id); // so the first fingerprint of every file goes with the backup
   const out = {
     format: FORMAT, version: 1, at: Date.now(), app: appVersion, name: p.name, folder: p.folder,
     files: p.groups.flatMap((g) => g.files.map((f) => ({ camera: g.id, name: f.name, size: f.size }))),

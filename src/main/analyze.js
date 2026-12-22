@@ -10,6 +10,7 @@ const { readSoundTrackNames } = require('./mp4names');
 const playback = require('./playback');
 const staging = require('./staging');
 const jobs = require('./jobs');
+const verify = require('./verify');
 
 const EXTRACT_VERSION = 2;
 const SYNC_VERSION = 1;
@@ -379,8 +380,15 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
     notFrom: [...new Set([...(now.notFrom || []), ...notFrom])],
   };
   // Fingerprints taken while copying (the same bytes the Files tab would read), so those files needn't be read again.
-  for (const fp of fingerprints) { const { path: p, ...rest } = fp; project.hashes[p] = rest; }
+  // If a file has changed since it was first fingerprinted, that first fingerprint goes on the permanent list.
+  const replaced = [];
+  for (const fp of fingerprints) {
+    const { path: p, ...rest } = fp, was = project.hashes[p];
+    if (was && was.sha256 && was.sha256 !== rest.sha256) replaced.push({ path: p, ...was });
+    project.hashes[p] = rest;
+  }
   store.save(id, project);
+  if (replaced.length) verify.record(id, replaced);
   // Temporary copies that no local-copy job picks up within a minute (copies turned off, not enough room, another
   // case opened) are deleted, as are any left from other cases.
   staging.sweep(id);

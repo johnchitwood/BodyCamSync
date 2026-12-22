@@ -89,6 +89,7 @@ button { cursor: pointer; }
 :root[data-platform="win32"] .titlebar, :root[data-platform="linux"] .titlebar { padding: 0 154px 0 8px; } /* room for the system window buttons on the right */
 .tb-menus { display: flex; gap: 2px; margin-right: 14px; -webkit-app-region: no-drag; }
 .tb-menus[hidden] { display: none; }
+.tb-test { margin-right: 12px; color: #fff; background: var(--red); }
 .tb-menu { height: 28px; padding: 0 10px; border: 0; border-radius: var(--r); background: transparent; color: var(--text); font-size: 13px; }
 .tb-menu:hover, .tb-menu:focus-visible { background: var(--surface-3); }
 :root[data-platform="win32"] .titlebar, :root[data-platform="linux"] .titlebar { justify-content: flex-start; }

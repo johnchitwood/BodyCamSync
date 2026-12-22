@@ -28,6 +28,7 @@
     if (!R.loaded) return;
     bcs.invoke('report:save', R.caseId, R.data).catch((e) => C().toast('Your last mark or note was not saved: ' + (e && e.message || e), 10000));
   }
+  const flush = async () => { if (noteTimer) { clearTimeout(noteTimer); noteTimer = 0; await bcs.invoke('report:save', R.caseId, R.data); } };
   const persistSoon = () => { clearTimeout(noteTimer); noteTimer = setTimeout(persist, 400); };
 
   function reset() {
@@ -322,5 +323,5 @@
   }
 
   window.BCS = window.BCS || {};
-  window.BCS.report = { reset, load, panel, R };
+  window.BCS.report = { reset, load, flush, panel, R };
 })();

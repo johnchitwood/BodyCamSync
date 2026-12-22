@@ -284,10 +284,10 @@
   async function caseFile(channel) {
     if ($('#app').dataset.view !== 'workspace' || !S.project) { toast('Open the case first.'); return; }
     const id = S.project.id;
-    await TX().flush();
+    await TX().flush(); await RP().flush();
     const r = await bcs.invoke(channel, id);
     if (!r.ok) { toast(r.error, 9000); return; }
-    if (r.file) toast('Backup saved. It holds transcripts, corrections, names and sync adjustments, but no video.', 7000);
+    if (r.file) toast('Backup saved. It holds transcripts, corrections, names, notes, report marks, analysis and sync adjustments, but no video.', 7000);
     if (r.restored) { S.engine.pause(); await openFolder(S.project.selection || S.project.folder); toast('Backup restored'); }
   }
 
@@ -308,6 +308,8 @@
     });
     $('#search-all').onclick = () => window.BCS.searchAll.open();
     bcs.on('menu:open', chooseFolder);
+    bcs.on('cases:copied', () => { if ($('#app').dataset.view === 'welcome') loadRecents(); });
+    if (bcs.test) { document.title = 'BodyCamSync Test'; $('.wordmark').textContent = 'BodyCamSync Test'; $('#tb-test').hidden = false; }
     bcs.on('menu:openFiles', chooseFiles);
     bcs.on('menu:backup', () => caseFile('case:backup'));
     bcs.on('menu:restore', () => caseFile('case:restore'));

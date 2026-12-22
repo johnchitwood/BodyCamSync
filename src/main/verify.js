@@ -45,7 +45,9 @@ function record(id, entries) {
 // Copy fingerprints made by the Files tab into the permanent list.
 function seed(id) {
   const p = store.load(id);
-  if (p) record(id, Object.entries(p.hashes || {}).map(([k, h]) => ({ path: k, ...h })));
+  if (!p) return;
+  for (const h of p.earlierHashes || []) record(id, [h]); // taken before the case folder was moved, so these came first
+  record(id, Object.entries(p.hashes || {}).map(([k, h]) => ({ path: k, ...h })));
 }
 
 let current = null;

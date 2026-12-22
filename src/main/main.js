@@ -4,7 +4,10 @@ const path = require('path');
 const fs = require('fs');
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-app.setName('BodyCamSync');
+const testBuild = require('./testBuild');
+app.setName(testBuild.APP_NAME);
+// The test version keeps everything in its own folder, beside the installed app's and never inside it.
+if (testBuild.IS_TEST) app.setPath('userData', process.env.BCS_USERDATA || path.join(app.getPath('appData'), testBuild.APP_NAME));
 
 const store = require('./store');
 const analyzer = require('./analyze');
@@ -51,13 +54,13 @@ function createWindow() {
       ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 17 } }
       // Windows/Linux: our own title bar, with the system window buttons drawn over its right end
       : { titleBarStyle: 'hidden', titleBarOverlay: PAPER, autoHideMenuBar: true }),
-    title: 'BodyCamSync',
+    title: testBuild.APP_NAME,
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload', 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       backgroundThrottling: false,
-      additionalArguments: [`--bcs-platform=${process.platform}`, `--bcs-debug=${DEBUG ? 1 : 0}`, `--bcs-autotest=${process.env.BCS_AUTOTEST || ''}`],
+      additionalArguments: [`--bcs-platform=${process.platform}`, `--bcs-debug=${DEBUG ? 1 : 0}`, `--bcs-test=${testBuild.IS_TEST ? 1 : 0}`, `--bcs-autotest=${process.env.BCS_AUTOTEST || ''}`],
     },
   });
   win.once('ready-to-show', () => win.show());
@@ -88,20 +91,45 @@ function fileItems(withRecents) {
     { label: 'Search All Cases…', accelerator: 'CmdOrCtrl+Shift+F', click: () => send('menu:searchAll') },
     { label: 'Back Up This Case’s Work…', click: () => send('menu:backup') },
     { label: 'Restore Work from a Backup…', click: () => send('menu:restore') },
+    ...(testBuild.IS_TEST ? [{ type: 'separator' }, { label: 'Copy Cases from the Installed App…', click: () => copyInstalledCases(true) }] : []),
     { type: 'separator' }, IS_MAC ? { role: 'close' } : { role: 'quit', label: 'Exit', accelerator: 'Alt+F4' },
   ];
+}
+// Test version only: bring in copies of the cases saved by the installed app. That app's own files are only read.
+const installedData = () => process.env.BCS_INSTALLED_DATA || path.join(app.getPath('appData'), 'BodyCamSync');
+let copyingCases = false;
+async function copyInstalledCases(asked) {
+  if (copyingCases) return;
+  copyingCases = true;
+  try {
+    const from = installedData(), to = app.getPath('userData');
+    const n = testBuild.missing(from, to).length;
+    const one = n === 1;
+    if (!n) { if (asked) await dialog.showMessageBox(win, { type: 'info', title: 'Copy saved cases', buttons: ['OK'], message: 'There are no other saved cases to copy.' }); return; }
+    const r = await dialog.showMessageBox(win, {
+      type: 'question', title: 'Copy saved cases', buttons: ['Copy', 'Not Now'], defaultId: 0, cancelId: 1, noLink: true,
+      message: `Copy ${n} saved case${one ? '' : 's'} from the installed BodyCamSync?`,
+      detail: 'Close the installed BodyCamSync first.\n\nThis test version works on its own copy of your transcripts, corrections and names. Nothing in the installed app or your video folders is changed, and work you do here does not go back to the installed app.\n\nYou can also do this later from the File menu.',
+    });
+    if (r.response !== 0) return;
+    const done = await testBuild.copyCases(from, to);
+    send('cases:copied');
+    await dialog.showMessageBox(win, { type: done.failed.length ? 'warning' : 'info', title: 'Copy saved cases', buttons: ['OK'],
+      message: `${done.copied} case${done.copied === 1 ? '' : 's'} copied.${done.failed.length ? ` ${done.failed.length} could not be copied.` : ''}`,
+      detail: `The first time you open each one, its sound is prepared again.${done.failed.length ? '\n\n' + done.failed.map((f) => f.error).join('\n') : ''}` });
+  } catch (e) { dialog.showErrorBox('Cases were not copied', String((e && e.message) || e)); } finally { copyingCases = false; }
 }
 function showAbout() {
   const v = process.versions;
   dialog.showMessageBox(win, {
-    type: 'info', title: 'About BodyCamSync', buttons: ['OK'],
-    message: `BodyCamSync ${app.getVersion()}`,
+    type: 'info', title: `About ${testBuild.APP_NAME}`, buttons: ['OK'],
+    message: `${testBuild.APP_NAME} ${app.getVersion()}`,
     detail: `Synchronized multi-camera video review.\n\nElectron ${v.electron} · Chromium ${v.chrome} · Node ${v.node}\n${process.platform} ${process.arch}`,
   });
 }
 function helpItems() {
   return [
-    { label: 'Check for Updates…', click: () => updater.check(true) },
+    testBuild.IS_TEST ? { label: 'Test Version (Does Not Update Itself)', enabled: false } : { label: 'Check for Updates…', click: () => updater.check(true) },
     { label: 'Download the Latest Version', click: () => shell.openExternal(`${REPO_URL}/releases`) },
     { label: 'Report a Problem', click: () => shell.openExternal(`${REPO_URL}/issues/new`) },
     ...(IS_MAC ? [] : [{ type: 'separator' }, { label: 'About BodyCamSync', click: showAbout }]),
@@ -125,7 +153,8 @@ app.whenReady().then(() => {
   require('./staging').sweep(); // temporary copies left by a previous run
   buildMenu();
   createWindow();
-  updater.init(() => win);
+  if (!testBuild.IS_TEST) updater.init(() => win);
+  else win.webContents.once('did-finish-load', () => { if (!store.ids().length) copyInstalledCases(false); });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on('window-all-closed', () => { jobs.cancelProxies(); jobs.cancelHash(); verify.cancel(); exhibits.cancel(); vision.cancel(); setTimeout(() => { require('./staging').sweep(); app.quit(); }, 300); });
@@ -159,7 +188,7 @@ let openId = null; // the case now on screen
 // Work still running for a case would hold its files open while they are being moved.
 async function stopJobs(id) {
   if (id !== openId) return;
-  transcribe.cancel(); speakers.cancel(); jobs.cancelProxies(); jobs.cancelHash(); verify.cancel(); exhibits.cancel();
+  transcribe.cancel(); speakers.cancel(); jobs.cancelProxies(); jobs.cancelHash(); verify.cancel(); exhibits.cancel(); vision.cancel(); listening.cancel();
   await new Promise((r) => setTimeout(r, 600));
 }
 

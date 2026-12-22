@@ -5,8 +5,16 @@ name: Build Windows app
 #   https://github.com/johnchitwood/BodyCamSync/releases/latest/download/BodyCamSync-Windows-x64.zip
 #   https://github.com/johnchitwood/BodyCamSync/releases/latest/download/BodyCamSync-Windows-x64-Setup.exe
 # Installed copies update themselves from the newest regular (not pre-release) release, using latest.yml.
+#
+# A run started by hand can instead build "BodyCamSync Test" (tick "test_version"): a separate app that installs beside
+# the regular one, keeps its own data, never updates itself, and is never published.
 on:
   workflow_dispatch:
+    inputs:
+      test_version:
+        description: Build the separate "BodyCamSync Test" app
+        type: boolean
+        default: false
   push:
     tags: ['v*']
 
@@ -75,9 +83,24 @@ jobs:
         run: npm test
 
       - name: Build installer and portable zip
+        if: ${{ !inputs.test_version }}
         run: npm run dist:win
 
+      - name: Build the separate test version
+        if: ${{ inputs.test_version }}
+        env:
+          TEST_NUMBER: ${{ github.run_number }}
+        run: npm run dist:win:test
+
       - uses: actions/upload-artifact@v4
+        if: ${{ inputs.test_version }}
+        with:
+          name: BodyCamSync-TEST-Setup
+          path: dist/BodyCamSync-TEST-Setup.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.test_version }}
         with:
           name: BodyCamSync-windows
           path: |
