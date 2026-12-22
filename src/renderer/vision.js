@@ -195,7 +195,7 @@
     }
     const mins = Math.round(todo.reduce((a, c) => a + c.file.duration, 0) / 60), some = todo.length < S.cams.length;
     return `<div class="card"><h4>${some ? `Look through ${plural(todo.length, 'more camera')}` : 'Find people and objects'}</h4>
-      <p class="hint">Looks through ${mins < 1 ? 'less than a minute' : `about ${plural(mins, 'minute')}`} of video for faces, people, vehicles and everyday objects, and follows each one from picture to picture. Runs on this computer; no video or face leaves it.${st.ready ? '' : ` Needs a one-time ${st.downloadMB} MB download.`}${st.gpu ? '' : ' The graphics card isn’t available for this, so it will run on the processor and take much longer.'}</p>
+      <p class="hint">Looks through ${mins < 1 ? 'less than a minute' : `about ${plural(mins, 'minute')}`} of video for faces, people, vehicles and everyday objects, and follows each one from picture to picture. Runs on this computer; no video or face leaves it.${st.ready ? '' : ` Needs a one-time ${st.downloadMB} MB download.`}${st.gpu ? '' : ' The graphics card isn’t available for this, so it will run on the processor and take much longer.' + (st.gpuError ? ` (${esc(st.gpuError)})` : '')}</p>
       <button class="btn small primary" id="vz-go">${st.ready ? 'Look through the video' : 'Download and start'}</button>
       ${V.modelError ? `<p class="hint vz-bad">${esc(V.modelError)}</p>` : ''}${errs}</div>`;
   }

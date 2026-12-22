@@ -100,7 +100,8 @@ try {
   ok('boxes move smoothly and vanish in gaps', mid[0] === 50 && facematch.boxAt([0, 0, 0, 1, 1, 1, 9, 5, 0, 1, 1, 1], 5) === null);
 
   let ortOk = true, ortWhy = '';
-  try { require('onnxruntime-node'); } catch (e) { ortOk = false; ortWhy = e.message.split('\n')[0]; }
+  // In its own process, as in the app: the speaker library brings a different onnxruntime.dll, and Windows can't load both.
+  try { execFileSync(process.execPath, ['-e', "require('onnxruntime-node')"], { cwd: path.join(__dirname, '..'), stdio: 'pipe' }); } catch (e) { ortOk = false; ortWhy = String(e.stderr || e.message).trim().split('\n').find((l) => /Error/.test(l)) || e.message; }
   ok('people-and-objects library loads', ortOk, ortWhy);
 
   // The real thing, once, from download to results. Needs the network, so only where it is asked for.
@@ -117,6 +118,7 @@ try {
     await vision.scanProject('abcdefabcdef', ['cam_A'], (m) => { end = m; });
     const got = vision.getResults('abcdefabcdef').cam_A;
     ok('a video is looked through', end.state === 'finished' && !!got && got.frames >= got.fps * 3 - 1, got ? `${got.frames} pictures on the ${got.device === 'gpu' ? 'graphics card' : 'processor'}` : JSON.stringify(end));
+    if (vision.status().gpuError) console.log(`INFO  the graphics card was not used for this: ${vision.status().gpuError}`);
   }
 } catch (e) {
   console.log('FAIL  ' + (e && e.message)); failed++;
