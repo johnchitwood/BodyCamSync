@@ -113,8 +113,10 @@
   // ---------- key moments ----------
   function transcriptLines() {
     const TR = window.BCS.transcript.TR, out = [];
-    for (const l of TR.allLines || []) if (!l.deleted && cam(l.camId) === l.cam) out.push({ gk: l.gk, camId: l.camId, t: l.cam.start + l.local, local: l.local, len: l.len, text: l.text });
-    // lines the transcript set aside as possible noise can still hold a real "stop"
+    for (const l of TR.allLines || []) if (!l.deleted && cam(l.camId) === l.cam) out.push({ gk: l.gk, camId: l.camId, t: l.cam.start + l.local, local: l.local, len: l.len, text: l.text, omitted: !!l.flag });
+    // Lines the transcript set aside as possible noise can still hold a real "stop". Read them here if the transcript
+    // view does not already include them (it marks them with `flag`).
+    if (out.length && 'flag' in TR.allLines[0]) return out;
     for (const tr of TR.data.tracks || []) {
       const c = cam(tr.groupId); if (!c || !Array.isArray(tr.omitted)) continue;
       for (const s of tr.omitted) if (s && s.text && Number.isFinite(s.s)) out.push({ gk: `${tr.groupId}_${tr.track}`, camId: c.id, t: c.start + s.s, local: s.s, len: Math.max(0, (s.e || s.s) - s.s), text: s.text, omitted: true });

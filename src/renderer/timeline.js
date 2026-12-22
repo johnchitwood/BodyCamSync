@@ -54,10 +54,10 @@
       this.fit();
     }
     setMarks(times) { this.marks = times || []; this.dirty = true; }
-    // Analysis tab: functions, so flags and silences follow sync changes. flags: [{ t, n }], silences(cam): [{ s, e }]
-    setAnalysis({ flags, silences }) { this.flags = flags; this.silences = silences; this.dirty = true; }
     fit() { this.v0 = 0; this.v1 = Math.max(1, this.engine.duration); this.dirty = true; }
     invalidate() { this.dirty = true; }
+    // Analysis tab: functions, so flags and silences follow sync changes. flags: [{ t, n }], silences(cam): [{ s, e }]
+    setAnalysis({ flags, silences }) { this.flags = flags; this.silences = silences; this.dirty = true; }
 
     resize() {
       const r = this.c.parentElement.getBoundingClientRect();
