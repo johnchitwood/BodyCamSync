@@ -37,7 +37,7 @@
         </div>
 
         <div class="recents" id="recents" hidden>
-          <div class="recents-head"><div class="section-label">Recent</div><button class="btn small ghost" id="free-btn">Free up space…</button></div>
+          <div class="recents-head"><div class="section-label">Recent</div><span><button class="btn small ghost" id="search-all">Search all cases…</button> <button class="btn small ghost" id="free-btn">Free up space…</button></span></div>
           <div id="free-panel" class="free-panel" hidden></div>
           <div id="recents-list"></div>
         </div>
@@ -91,6 +91,7 @@
                 <option value="1.5">1.5×</option>
                 <option value="2">2×</option>
               </select>
+              <button class="icon-btn" id="btn-mark" title="Bookmark this moment  M"></button>
               <button class="icon-btn cc-btn" id="btn-cc" title="Show captions  C" aria-pressed="false"></button>
               <div class="seg" id="mode-seg" role="group" aria-label="Layout">
                 <button data-mode="grid" title="Grid  G"></button>
@@ -106,6 +107,7 @@
           <nav class="tabs" id="tabs">
             <button data-tab="cameras" class="on">Cameras</button>
             <button data-tab="transcript">Transcript</button>
+            <button data-tab="notes">Notes</button>
             <button data-tab="sync">Sync</button>
             <button data-tab="playback">Playback</button>
             <button data-tab="files">Files</button>
@@ -123,6 +125,9 @@
   <script src="timeline.js"></script>
   <script src="transcript.js"></script>
   <script src="captions.js"></script>
+  <script src="notes.js"></script>
+  <script src="integrity.js"></script>
+  <script src="searchall.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
