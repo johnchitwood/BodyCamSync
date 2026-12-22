@@ -25,7 +25,7 @@ const list = (folder) => relink.describe(media.listVideos(folder));
 const sha = (d) => fs.readdirSync(d).sort().map((n) => `${n}:${fs.statSync(path.join(d, n)).size}:${fs.statSync(path.join(d, n)).mtimeMs}`).join();
 
 (async () => {
-  store.init(path.join(tmp, 'userdata'));
+  store.init(path.join(tmp, 'José', 'userdata'));
   const A = path.join(tmp, 'nas', 'Client one'); fs.mkdirSync(A, { recursive: true });
   const src = path.join(tmp, 'src.wav');
   ff(['-f', 'lavfi', '-i', 'anoisesrc=d=100:c=pink:r=16000:a=0.3:seed=7', '-ac', '1', src]);
@@ -97,7 +97,7 @@ const sha = (d) => fs.readdirSync(d).sort().map((n) => `${n}:${fs.statSync(path.
   });
 
   await test('a copied folder gets a copy and the first case keeps its own', async () => {
-    const C = path.join(tmp, 'local copy'); fs.cpSync(B, C, { recursive: true });
+    const C = path.join(tmp, 'local copy'); relink.copyTree(B, C);
     const id = store.idFor(C), old = store.idFor(B);
     const f = relink.findEarlierCase(id, list(C));
     assert.ok(f && !f.folderGone);
@@ -115,7 +115,7 @@ const sha = (d) => fs.readdirSync(d).sort().map((n) => `${n}:${fs.statSync(path.
   });
 
   await test('"Start fresh" is remembered; other videos and hand-picked subsets are not offered', async () => {
-    const D = path.join(tmp, 'second copy'); fs.cpSync(B, D, { recursive: true });
+    const D = path.join(tmp, 'second copy'); relink.copyTree(B, D);
     const id = store.idFor(D);
     const notFrom = store.ids().filter((x) => x !== id);
     await analyze(D, { emit, notFrom });
@@ -134,7 +134,7 @@ const sha = (d) => fs.readdirSync(d).sort().map((n) => `${n}:${fs.statSync(path.
     intact(r.id);
     fs.writeFileSync(file, '{"a":1}');
     assert.throws(() => backup.read(file), /not a BodyCamSync backup/);
-    store.init(path.join(tmp, 'userdata'));
+    store.init(path.join(tmp, 'José', 'userdata'));
   });
 
   await test('damaged corrections fall back to the last good copy, and the damaged file is kept', () => {
