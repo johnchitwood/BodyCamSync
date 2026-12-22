@@ -5,7 +5,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const media = require('../src/main/media');
 
 const root = path.join(__dirname, '..'), out = path.join(root, 'mac-check');
@@ -53,6 +53,29 @@ const script = `(async () => {
 })();`;
 fs.writeFileSync(path.join(tmp, 'auto.js'), script);
 
+// The virtual graphics of a hosted build machine ("Apple Paravirtual device") can hang on the speech engine. Runs the
+// app's own engine by itself first. Only on such a machine, and only if it gets stuck there, is the app then checked on
+// the processor. On real Apple graphics a failure here is a failure.
+const MODEL_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin'; // as in src/main/transcribe.js
+let speech = '';
+function speechOnGraphics(app) {
+  const engine = path.join(app, 'Contents', 'Resources', 'bin', 'whisper-cli'), model = path.join(tmp, 'model.bin'), wav16 = path.join(tmp, 's16.wav');
+  execFileSync('curl', ['-fsSL', '--retry', '3', '-o', model, MODEL_URL], { stdio: 'inherit' });
+  ff(['-i', wav, '-ar', '16000', '-ac', '1', wav16]);
+  const time = (args) => {
+    const t = Date.now(), r = spawnSync(engine, ['-m', model, '-f', wav16, '-t', '6', ...args], { timeout: 150000, killSignal: 'SIGKILL', encoding: 'utf8', maxBuffer: 1 << 26 });
+    return { ok: r.status === 0 && /consent/i.test(r.stdout), secs: Math.round((Date.now() - t) / 1000), log: r.stderr || '' };
+  };
+  const gpu = time([]), cpu = time(['-ng']);
+  const name = (gpu.log.match(/(?:picking default device|GPU name|found device):\s*(.+)/) || [])[1] || 'unknown';
+  speech = `speech engine by itself: graphics (${name}) ${gpu.ok ? 'worked' : 'did not finish'} in ${gpu.secs} s, processor ${cpu.ok ? 'worked' : 'did not finish'} in ${cpu.secs} s`;
+  console.log(speech);
+  if (!gpu.ok) console.log(gpu.log.split('\n').slice(-25).join('\n'));
+  if (!cpu.ok) bad.push('the speech engine does not work on the processor');
+  if (!gpu.ok && !/paravirtual/i.test(gpu.log)) bad.push('the speech engine does not work on the graphics');
+  return gpu.ok;
+}
+
 let bad = [];
 execFileSync('hdiutil', ['attach', path.join(root, 'dist', 'BodyCamSync-TEST-Mac.dmg'), '-nobrowse', '-readonly', '-mountpoint', vol], { stdio: 'inherit' });
 try {
@@ -60,6 +83,7 @@ try {
   execFileSync('ditto', [path.join(vol, 'BodyCamSync Test.app'), app]);
   execFileSync('codesign', ['--verify', '--deep', '--strict', app], { stdio: 'inherit' });
   const { BCS_WHISPER, ...env } = process.env; // eslint-disable-line no-unused-vars
+  if (!speechOnGraphics(app)) env.BCS_NO_GPU = '1';
   try { execFileSync(path.join(app, 'Contents', 'MacOS', 'BodyCamSync Test'), [], { env: { ...env, BCS_DEBUG: '1', BCS_AUTOTEST: path.join(tmp, 'auto.js') }, stdio: 'inherit', timeout: 25 * 60000 }); } catch (e) { bad.push('app: ' + e.message.split('\n')[0]); }
 } finally { try { execFileSync('hdiutil', ['detach', vol, '-force']); } catch (_) { /* the machine is discarded */ } }
 
@@ -73,5 +97,6 @@ if (!(R.text || []).some((t) => /consent/i.test(t) && /stopped you/i.test(t))) b
 if (R.find && R.find.failed && R.find.failed.length) bad.push('Find failed: ' + JSON.stringify(R.find.failed));
 const data = path.join(os.homedir(), 'Library', 'Application Support');
 if (!fs.existsSync(path.join(data, 'BodyCamSync Test', 'projects')) || fs.existsSync(path.join(data, 'BodyCamSync'))) bad.push('data is not in its own folder');
+console.log(speech);
 console.log(bad.length ? 'FAIL\n' + bad.join('\n') : 'PASS  the Mac app opens, syncs, transcribes and looks through a case');
 process.exit(bad.length ? 1 : 0);
