@@ -8,6 +8,9 @@ const arg = (name) => {
 };
 const EVENTS =['analysis:progress', 'proxy:progress', 'hash:progress', 'transcript:progress', 'transcript:model', 'speakers:progress', 'speakers:model', 'menu:open', 'menu:openFiles', 'menu:openRecent', 'menu:backup', 'menu:restore', 'compact:progress', 'menu:searchAll', 'verify:progress', 'exhibit:progress'];
 
+// Analysis tab
+INVOKE.push('findings:get', 'findings:save', 'findings:sound', 'findings:export', 'listening:status', 'listening:build', 'listening:cancel', 'listening:remove');
+EVENTS.push('listening:progress');
 contextBridge.exposeInMainWorld('bcs', {
   invoke: (channel, ...args) => {
     if (!INVOKE.includes(channel)) throw new Error('blocked channel ' + channel);

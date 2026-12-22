@@ -151,6 +151,7 @@
     for (const l of lines) { l.person = resolvePerson(l); l.alts = []; l.toks = toks(l.text); }
     lines.sort((a, b) => lineT(a) - lineT(b));
     TR.allLines = lines; // every line, before repeats are folded (used to match voices across cameras)
+    if (window.BCS.findings) setTimeout(() => window.BCS.findings.linesChanged(), 0); // suggested key moments follow edits
 
     // fold the same utterance heard on several microphones into one line (best-heard version shown)
     const groups = [];

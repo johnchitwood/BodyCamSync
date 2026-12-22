@@ -134,7 +134,7 @@
   }
 
   function updateTags() {
-    for (const c of S.cams) { const t = c.tile && $('.t-tag', c.tile); if (t) t.textContent = c.usingProxy ? 'Local copy' : ''; if (t) t.hidden = !c.usingProxy; }
+    for (const c of S.cams) { const t = c.tile && $('.t-tag', c.tile); if (t) t.textContent = c.usingProxy ? 'Local copy' : ''; if (t) t.hidden = !c.usingProxy; const q = c.tile && $('.t-filtered', c.tile); if (q) q.hidden = !c.filtered; }
   }
 
   // ---------- welcome ----------
@@ -438,6 +438,7 @@
     layoutStage();
     selectTab(S.tab);
     updateTransport();
+    window.BCS.findings.open();
     S.engine.seek(0);
     loadRecents();
     updateTags();
@@ -476,7 +477,7 @@
       empty.innerHTML = `<b>No footage at this moment</b><span class="mono t-empty"></span>`;
       view.append(empty);
       const cap = document.createElement('div'); cap.className = 'tile-cap';
-      cap.innerHTML = `<span class="cap-l">${ctab(c)}<span class="t-label">${esc(c.shortLabel)}</span><span class="tag t-tag" hidden title="This picture is a smaller copy kept on this computer. The original file is unchanged."></span></span><span class="cap-r"><span class="mono t-time"></span><span class="spk">${I.speaker(13)}</span></span>`;
+      cap.innerHTML = `<span class="cap-l">${ctab(c)}<span class="t-label">${esc(c.shortLabel)}</span><span class="tag t-tag" hidden title="This picture is a smaller copy kept on this computer. The original file is unchanged."></span><span class="tag t-filtered" hidden title="You are hearing a filtered listening copy, not the original sound. Change it in the Analysis tab, Listening.">Filtered sound</span></span><span class="cap-r"><span class="mono t-time"></span><span class="spk">${I.speaker(13)}</span></span>`;
       t.append(view, cap);
       t.addEventListener('click', () => selectCam(c.id));
       t.addEventListener('dblclick', () => { selectCam(c.id); setMode(S.mode === 'grid' ? 'focus' : 'grid'); });
@@ -646,6 +647,7 @@
   const renderPanel = throttle(() => {
     const p = $('#panel');
     if (!S.project) return;
+    if (S.tab === 'analysis') { window.BCS.findings.render(p); return; }
     const scroll = p.scrollTop;
     ({ cameras: panelCameras, transcript: (el) => TX().panel(el), report: (el) => RP().panel(el), notes: (el) => NT().panel(el), sync: panelSync, playback: panelPlayback, files: panelFiles }[S.tab])(p);
     p.scrollTop = scroll;

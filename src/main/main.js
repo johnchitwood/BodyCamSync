@@ -280,6 +280,25 @@ ipcMain.handle('project:setPrefs', (_e, id, prefs) => {
   const p = store.load(id); if (!p) return false;
   p.prefs = prefs; store.save(id, p); return true;
 });
+// Analysis tab: gaps, key moments, stop timer, clearer listening copies
+const findings = require('./findings');
+const listening = require('./listening');
+app.on('will-quit', () => listening.cancel());
+const guarded = (fn) => async (_e, ...a) => { try { return { ok: true, data: await fn(...a) }; } catch (e) { return { ok: false, error: String((e && e.message) || e) }; } };
+ipcMain.handle('findings:get', guarded((id) => findings.load(id)));
+ipcMain.handle('findings:save', guarded((id, data) => findings.save(id, data)));
+ipcMain.handle('findings:sound', guarded((id) => findings.soundCheck(id)));
+ipcMain.handle('findings:export', guarded(async (suggested, text) => {
+  const r = await dialog.showSaveDialog(win, { title: 'Save analysis', defaultPath: path.join(app.getPath('documents'), suggested), filters: [{ name: 'Text', extensions: ['txt'] }] });
+  if (r.canceled || !r.filePath) return null;
+  fs.writeFileSync(r.filePath, text, 'utf8');
+  return r.filePath;
+}));
+ipcMain.handle('listening:status', guarded((id) => listening.status(id)));
+ipcMain.handle('listening:build', guarded((id, wanted) => { listening.build(id, wanted, (m) => send('listening:progress', m)); return true; }));
+ipcMain.handle('listening:cancel', guarded(() => listening.cancel()));
+ipcMain.handle('listening:remove', guarded((id) => listening.remove(id)));
+
 ipcMain.handle('proxy:build', (_e, id, groupId, angle) => { jobs.buildProxy(id, groupId, angle, (m) => send('proxy:progress', m)); return true; });
 ipcMain.handle('proxy:cancel', () => { jobs.cancelProxies(); return true; });
 ipcMain.handle('proxy:remove', (_e, id) => { jobs.removeProxies(id); return true; });

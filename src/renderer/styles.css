@@ -387,6 +387,27 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px;
 .file .f-meta { color: var(--text-3); font-size: 12px; margin-top: 2px; }
 .file .f-hash { font-family: var(--mono); font-size: 11px; color: var(--text-3); word-break: break-all; margin-top: 4px; user-select: text; }
 
+/* ---------- analysis tab ---------- */
+.tabs { flex-wrap: wrap; }
+.an-nav { display: flex; margin-bottom: 16px; }
+.an-nav button { flex: 1; height: 28px; padding: 0 4px; font-size: 12px; }
+.an-row { padding: 11px 0; border-top: 1px solid var(--line); }
+.an-row.dismissed { opacity: .55; }
+.an-top { display: flex; align-items: baseline; gap: 8px; }
+.an-top b { flex: 1; min-width: 0; font-weight: 650; overflow-wrap: anywhere; }
+.an-time { background: none; border: 0; padding: 0; color: var(--text); font-size: 12px; text-decoration: underline; text-decoration-color: var(--red); text-underline-offset: 3px; white-space: nowrap; }
+.an-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 4px; color: var(--text-3); font-size: 12px; }
+.an-quote { font: 400 14px/1.5 var(--serif); margin-top: 5px; user-select: text; }
+.an-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.an-filter { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px; }
+.an-filter .chipbtn { padding: 0 8px; }
+.an-add { display: flex; gap: 6px; margin: 10px 0; }
+.an-field { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--line-2); border-radius: var(--r); background: var(--field); user-select: text; }
+.an-n { flex: none; min-width: 18px; padding: 0 4px; text-align: center; background: #f5d06a; color: #17212c; font-size: 11px; font-weight: 700; border-radius: 2px; }
+.an-measure { margin: 0 0 16px; padding: 12px 14px; background: var(--field); border: 1px solid var(--line-2); border-radius: var(--r); }
+.an-measure .select { width: 100%; margin-top: 6px; text-overflow: ellipsis; }
+.an-big { font: 500 30px/1.15 var(--font); letter-spacing: -.01em; margin-top: 10px; user-select: text; }
+
 /* status in the title bar */
 .tb-status { display: inline-flex; align-items: center; gap: 8px; height: 26px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 2px; color: var(--text-2); font-size: 12px; }
 .warn-btn { color: var(--warn); border-color: var(--warn); }

@@ -19,6 +19,10 @@ try {
   ok('ffmpeg runs', /ffmpeg version/.test(execFileSync(media.FFMPEG, ['-version']).toString()));
   ok('ffprobe runs', /ffprobe version/.test(execFileSync(media.FFPROBE, ['-version']).toString()));
 
+  // Analysis tab logic (gaps, key moments, listening filter)
+  try { execFileSync(process.execPath, [path.join(__dirname, 'check-analysis.js')], { stdio: 'pipe' }); ok('analysis checks', true); }
+  catch (e) { ok('analysis checks', false, String(e.stdout || e.message).split('\n').filter((x) => /^FAIL/.test(x)).join('; ')); }
+
   // Two recordings of the same 200 s of sound; the second starts 7.35 s later into it.
   const ref = path.join(tmp, 'ref.wav'), a = path.join(tmp, 'a.wav'), b = path.join(tmp, 'b.wav');
   ff(['-f', 'lavfi', '-i', 'anoisesrc=d=200:c=pink:r=16000:a=0.3:seed=7', '-ac', '1', '-c:a', 'pcm_s16le', ref]);

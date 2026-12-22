@@ -30,6 +30,7 @@
       this.volume = 1;
       this.activeId = null;
       this.useProxies = false;
+      this.clearer = false; // play the filtered listening copies where they exist
       this.stats = { audioSeeks: 0, slews: 0, slewTotal: 0, driftChecks: 0 };
       this._anchorPerf = 0;
       this._anchorT = 0;
@@ -110,10 +111,13 @@
     _buildAudio(c) {
       const track = c.track;
       if (c.audio) { c.audio.pause(); c.audio.removeAttribute('src'); c.audio.load(); }
+      c.filtered = false;
       if (!track || !track.url) { c.audio = null; return; }
       const a = new Audio();
       a.preload = 'auto';
-      a.src = track.url;
+      // the filtered copy is only ever used while the reviewer has asked for it (Analysis tab, Listening)
+      c.filtered = !!(this.clearer && track.clearUrl);
+      a.src = c.filtered ? track.clearUrl : track.url;
       a.preservesPitch = true;
       a.volume = c.id === this.activeId ? this.volume : SILENT;
       c.audio = a;
@@ -147,6 +151,21 @@
       this._buildAudio(c);
       this.seek(t);
       if (wasPlaying) this.play();
+      this.emit('source');
+    }
+
+    // Switch every camera between its original sound and its filtered listening copy, at the same moment.
+    setClearer(on) {
+      this.clearer = !!on;
+      const changing = this.cams.filter((c) => c.track && c.audio && c.filtered !== !!(this.clearer && c.track.clearUrl));
+      if (changing.length) {
+        const wasPlaying = this.playing; const t = this.T;
+        this.pause();
+        for (const c of changing) this._buildAudio(c);
+        this.seek(t);
+        if (wasPlaying) this.play();
+      }
+      this.emit('source');
     }
 
     setAngle(camId, angle) {
