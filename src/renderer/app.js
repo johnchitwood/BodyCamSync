@@ -1,6 +1,6 @@
 'use strict';
 (function () {
-  const { Engine, Timeline, icons: I, fmtTime, FRAME } = window.BCS;
+  const { Engine, Timeline, icons: I, fmtTime, FRAME, progress: P } = window.BCS;
   const bcs = window.bcs;
   const TX = () => window.BCS.transcript;
   const CC = () => window.BCS.captions;
@@ -101,15 +101,23 @@
     } else title.textContent = '';
   }
 
+  // Local copies being made now, measured in seconds of footage so long and short recordings count fairly.
+  // Copies that already existed, and ones that failed or were cancelled, are not part of the job.
+  const proxyJobs = () => S.cams.map((c) => ({ c, st: S.proxy[`${c.id}_${c.angle}`] })).filter(({ st }) => st && ['queued', 'running', 'done'].includes(st.state));
+  const proxiesBusy = () => proxyJobs().some(({ st }) => st.state !== 'done');
+  function measureProxies() {
+    const jobs = proxyJobs();
+    const sec = (c) => c.file.duration || 1;
+    P.update('proxy', jobs.reduce((a, { c, st }) => a + sec(c) * (st.state === 'done' ? 1 : st.pct || 0), 0), jobs.reduce((a, { c }) => a + sec(c), 0));
+  }
+
   // Quiet progress readout while local copies are being prepared in the background.
   function updateStatus() {
     const el = $('#tb-status'); if (!el) return;
-    const list = S.cams.map((c) => (c.file.proxyUrl ? { state: 'done', pct: 1 } : S.proxy[`${c.id}_${c.angle}`])).filter(Boolean);
-    const busy = list.some((p) => p.state === 'running' || p.state === 'queued');
-    if (!busy) { el.hidden = true; return; }
-    const pct = Math.round((list.reduce((a, p) => a + (p.state === 'done' ? 1 : p.pct || 0), 0) / S.cams.length) * 100);
+    if (!proxiesBusy()) { el.hidden = true; el.innerHTML = ''; return; }
     el.hidden = false;
-    el.innerHTML = `<span class="spin"></span>Preparing local copies · ${pct}%`;
+    if (!el.firstChild) el.innerHTML = '<span class="spin"></span><span data-prog="proxy">Preparing local copies · <span class="prog-pct"></span> · <span class="tb-elapsed"><span class="prog-elapsed"></span> elapsed · </span><span class="prog-left"></span></span>';
+    P.refresh('proxy');
     el.title = 'Smaller copies are being made on this computer so seeking is instant. Your originals are not changed.';
   }
 
@@ -171,8 +179,8 @@
     if (S.compacting) {
       const c = S.compact || { overall: 0, label: '' };
       panel.innerHTML = `<div class="card free"><h4>Shrinking audio copies…</h4>
-        <div class="progress"><div id="cmp-bar" style="width:${Math.round(c.overall * 100)}%"></div></div>
-        <div class="row" style="margin-top:10px"><span class="hint" id="cmp-label">${Math.round(c.overall * 100)}% ${c.label ? '· ' + esc(c.label) : ''}</span><button class="btn small" id="cmp-cancel">Stop</button></div>
+        ${P.html('compact')}
+        <div class="row" style="margin-top:10px"><span class="hint" id="cmp-label">${esc(c.label || '')}</span><button class="btn small" id="cmp-cancel">Stop</button></div>
         <p class="hint" style="margin:8px 0 0">The original videos are read once. Each audio copy is checked before the larger one is removed. You can stop at any time; nothing is lost.</p></div>`;
       $('#cmp-cancel').onclick = () => bcs.invoke('compact:cancel');
       return;
@@ -213,7 +221,7 @@
       let freedNow = 0;
       for (const r of chosen) { const s = S.freeSel[r.id]; const p = parts(r); if (p.proxies || p.audio) { await bcs.invoke('cache:clear', r.id, { proxies: !!p.proxies, audio: !!p.audio }); freedNow += p.proxies + p.audio; } }
       S.freedNow = freedNow;
-      if (shrinkIds.length) { S.compacting = true; S.compact = { overall: 0, label: '' }; renderFreePanel(); bcs.invoke('compact:start', shrinkIds); return; }
+      if (shrinkIds.length) { S.compacting = true; S.compact = { overall: 0, label: '' }; P.start('compact'); renderFreePanel(); bcs.invoke('compact:start', shrinkIds); return; }
       S.freeOpen = false; S.freeSel = null;
       toast(`Freed about ${bytes(freedNow)}`);
       loadRecents();
@@ -224,8 +232,8 @@
   bcs.on('compact:progress', (m) => {
     S.compact = Object.assign(S.compact || {}, { overall: m.overall != null ? m.overall : (S.compact || {}).overall || 0, label: m.label != null ? m.label : (S.compact || {}).label });
     if (m.state === 'running') {
-      const bar = $('#cmp-bar'); if (bar) bar.style.width = Math.round(S.compact.overall * 100) + '%';
-      const lb = $('#cmp-label'); if (lb) lb.textContent = `${Math.round(S.compact.overall * 100)}%${S.compact.label ? ' · ' + S.compact.label : ''}`;
+      P.update('compact', S.compact.overall, 1);
+      const lb = $('#cmp-label'); if (lb) lb.textContent = S.compact.label || '';
       return;
     }
     // finished, stopped, or failed
@@ -271,16 +279,25 @@
 
   // ---------- processing ----------
   const STEP_ORDER = ['scan', 'audio', 'sync'];
-  function setStep(phase, label, pct, detail) {
+  // How long each step took is remembered on this computer, so the next folder's estimate starts from real speeds.
+  const loadRates = () => { try { return JSON.parse(localStorage.getItem('bcs.stepRates')) || {}; } catch (_) { return {}; } };
+  const saveRates = (r) => { try { localStorage.setItem('bcs.stepRates', JSON.stringify(r)); } catch (_) { /* ignore */ } };
+
+  function setStep(m) {
+    const { phase } = m;
     const idx = STEP_ORDER.indexOf(phase);
+    const meter = S.analysis;
+    meter.update(m);
+    const detail = [phase === 'audio' || phase === 'sync' ? `${Math.floor(m.part * 100)}%` : '', m.detail].filter(Boolean).join(' · ');
+    const took = (step) => (meter.took[step] >= 1 ? `Done in ${P.clock(meter.took[step])}` : 'Done');
     $$('.step').forEach((el) => {
       const i = STEP_ORDER.indexOf(el.dataset.step);
       el.classList.toggle('active', i === idx);
       el.classList.toggle('done', i < idx || phase === 'done');
       if (i === idx) $('.step-detail', el).textContent = detail || '';
-      else if (i < idx || phase === 'done') $('.step-detail', el).textContent = 'Done';
+      else if (i < idx || phase === 'done') $('.step-detail', el).textContent = took(el.dataset.step);
     });
-    $('#proc-bar').style.width = Math.round((pct || 0) * 100) + '%';
+    P.refresh('analysis');
   }
 
   async function openFolder(folder, opts = {}) {
@@ -288,12 +305,16 @@
     $('#proc-name').textContent = Array.isArray(folder) ? `${folder.length} selected files` : folder.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ');
     $('#proc-error').hidden = true; $('#proc-back').hidden = true;
     $$('.step').forEach((el) => { el.classList.remove('active', 'done'); $('.step-detail', el).textContent = ''; });
-    $('#proc-bar').style.width = '0%';
+    S.analysis = P.start('analysis', new P.AnalysisMeter({ rates: loadRates(), onLearn: saveRates }));
+    $('#proc-progress').hidden = false;
+    P.refresh('analysis');
     setView('processing');
-    const off = bcs.on('analysis:progress', (m) => setStep(m.phase, m.label, m.pct, m.detail));
+    const off = bcs.on('analysis:progress', setStep);
     const r = await bcs.invoke('project:open', folder, opts);
     off();
+    P.stop('analysis');
     if (!r.ok) {
+      $('#proc-progress').hidden = true;
       $('#proc-error').hidden = false; $('#proc-error').textContent = r.error;
       $('#proc-back').hidden = false; $('#proc-back').onclick = () => { setView('welcome'); loadRecents(); };
       return;
@@ -739,6 +760,7 @@
       h += `<div class="row"><span style="display:flex;align-items:center;gap:8px">${ctab(c, true)}${esc(c.shortLabel)}</span><span class="mono" style="color:var(--text-3)">${done ? 'Ready' : st && st.state === 'running' ? Math.round(st.pct * 100) + '%' : st && st.state === 'queued' ? 'Waiting' : st && st.state === 'error' ? 'Failed' : '—'}</span></div>`;
       if (st && st.state === 'running') h += `<div class="progress"><div style="width:${Math.round(st.pct * 100)}%"></div></div>`;
     }
+    if (proxiesBusy()) h += `<div class="prog-total"><div class="hint">All copies</div>${P.html('proxy')}</div>`;
     h += `<div class="row" style="margin-top:12px">`;
     const allBuilt = built === S.cams.length;
     h += running ? `<button class="btn small" id="proxy-cancel">Cancel</button>` : allBuilt ? '<span class="hint">All cameras have local copies.</span>' : `<button class="btn small primary" id="proxy-build">${built ? 'Build missing copies' : 'Build local copies'}</button>`;
@@ -806,7 +828,12 @@
 
   bcs.on('proxy:progress', async (m) => {
     if (!S.project) return;
+    if (!proxiesBusy()) { // a new batch: earlier copies are not part of it
+      for (const k of Object.keys(S.proxy)) if (S.proxy[k].state !== 'error') delete S.proxy[k];
+      P.start('proxy');
+    }
     S.proxy[`${m.groupId}_${m.angle}`] = m;
+    measureProxies();
     if (m.state === 'done') {
       await refreshProject();
       S.engine.setProxyMode(S.useProxies);
@@ -821,7 +848,7 @@
     const hs = S.hash;
     let h = `<div class="section-label group-title">Integrity</div><div class="card">
       <p>Your originals are opened read-only. A fingerprint (SHA-256) of each file lets you show later that nothing changed.</p>`;
-    if (hs.running) h += `<div class="progress"><div style="width:${Math.round(hs.overall * 100)}%"></div></div><div class="row" style="margin-top:10px"><span class="hint">${Math.round(hs.overall * 100)}% of ${bytes(S.project.groups.reduce((a, g) => a + g.files.reduce((b, f) => b + f.size, 0), 0))}</span><button class="btn small" id="hash-cancel">Stop</button></div>`;
+    if (hs.running) h += `${P.html('hash')}<div class="row" style="margin-top:10px"><span class="hint">Reading ${bytes(S.project.groups.reduce((a, g) => a + g.files.reduce((b, f) => b + f.size, 0), 0))}</span><button class="btn small" id="hash-cancel">Stop</button></div>`;
     else h += `<div class="row"><span class="hint">Reads every file once; can take a while on a network drive.</span><button class="btn small" id="hash-start">Fingerprint originals</button></div>`;
     h += `</div>`;
     for (const g of S.project.groups) {
@@ -844,7 +871,7 @@
       }
     }
     p.innerHTML = h;
-    const hsb = $('#hash-start'); if (hsb) hsb.onclick = () => { S.hash = { running: true, overall: 0, files: {} }; bcs.invoke('hash:start', S.project.id); renderPanel(); };
+    const hsb = $('#hash-start'); if (hsb) hsb.onclick = () => { S.hash = { running: true, overall: 0, files: {} }; P.start('hash'); bcs.invoke('hash:start', S.project.id); renderPanel(); };
     const hcb = $('#hash-cancel'); if (hcb) hcb.onclick = () => bcs.invoke('hash:cancel');
     $$('.file [data-act=reveal]', p).forEach((b) => { b.onclick = () => bcs.invoke('shell:reveal', b.closest('.file').dataset.path); });
   }
@@ -852,7 +879,7 @@
   bcs.on('hash:progress', (m) => {
     const hs = S.hash;
     if (m.path) hs.files[m.path] = Object.assign(hs.files[m.path] || {}, m);
-    if (m.overall != null) hs.overall = m.overall;
+    if (m.overall != null) { hs.overall = m.overall; P.update('hash', m.overall, 1, { skip: m.state === 'cached' }); }
     if (m.state === 'finished' || m.state === 'cancelled') { hs.running = false; refreshProject().then(() => { if (S.tab === 'files') renderPanel(); }); }
     else hs.running = true;
     if (S.tab === 'files') renderPanel();

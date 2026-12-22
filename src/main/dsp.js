@@ -64,6 +64,7 @@ function fft(re, im) {
   }
   const { cos, sin } = twiddles(n);
   for (let len = 2; len <= n; len <<= 1) {
+    if (onWork) onWork(n);
     const half = len >> 1;
     const step = n / len;
     for (let i = 0; i < n; i += len) {
@@ -109,6 +110,22 @@ function gccPhat(a, b, nfft) {
   const inv = 1 / N;
   for (let i = 0; i < N; i++) re[i] *= inv;
   return re;
+}
+
+// Progress reports for one correlatePair call, 0..1. Nearly all of its time is spent in FFTs, so their butterfly passes
+// are counted against what a normal run takes: one whole-recording comparison, then one set of 36 windows. Pairs that
+// need more than that hold at 95% until they finish.
+let onWork = null;
+function watchProgress(cb) {
+  if (!cb) { onWork = null; return; }
+  const WINDOW_FFT = 1 << 19; // size used for the 15 s windows
+  let total = 0, done = 0, told = 0;
+  onWork = (n) => {
+    if (!total) total = 2 * n * Math.log2(n) + 36 * 2 * WINDOW_FFT * Math.log2(WINDOW_FFT);
+    done += n;
+    const p = Math.min(0.95, done / total);
+    if (p - told >= 0.02) { told = p; cb(p); }
+  };
 }
 
 function nextPow2(n) { let p = 1; while (p < n) p <<= 1; return p; }
@@ -288,4 +305,4 @@ function rms(a16i) {
   return Math.sqrt(s / Math.max(1, c));
 }
 
-module.exports = { readWav, correlatePair, envelope, rms };
+module.exports = { watchProgress, readWav, correlatePair, envelope, rms };

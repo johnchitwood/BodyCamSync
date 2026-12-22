@@ -54,7 +54,14 @@
           <div class="step" data-step="audio"><span class="dot"></span><div class="step-body"><div class="step-title">Prepare audio</div><div class="step-detail"></div></div></div>
           <div class="step" data-step="sync"><span class="dot"></span><div class="step-body"><div class="step-title">Match cameras by sound</div><div class="step-detail"></div></div></div>
         </div>
-        <div class="bar"><div class="bar-fill" id="proc-bar"></div></div>
+        <div class="proc-progress" id="proc-progress" data-prog="analysis">
+          <div class="bar" role="progressbar" aria-label="Preparing" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar-fill" id="proc-bar"></div></div>
+          <dl class="proc-figs">
+            <div><dt>Complete</dt><dd class="prog-pct">0%</dd></div>
+            <div><dt>Elapsed</dt><dd class="prog-elapsed">0:00</dd></div>
+            <div><dt>Time left (estimate)</dt><dd class="prog-remaining">Estimating…</dd></div>
+          </dl>
+        </div>
         <div class="proc-foot" id="proc-foot">The first time a folder is opened this takes a few minutes, mostly reading from the drive. After that it opens immediately.</div>
         <div class="proc-error" id="proc-error" hidden></div>
         <button class="btn" id="proc-back" hidden>Back</button>
@@ -119,6 +126,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="icons.js"></script>
+  <script src="progress.js"></script>
   <script src="engine.js"></script>
   <script src="timeline.js"></script>
   <script src="transcript.js"></script>

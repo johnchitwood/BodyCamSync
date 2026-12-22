@@ -178,6 +178,9 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px;
 
 .progress { height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: 8px; }
 .progress > div { height: 100%; background: var(--accent); width: 0; transition: width .2s; }
+.prog .progress { height: 6px; }
+.prog-figs { display: flex; justify-content: space-between; gap: 10px; margin-top: 8px; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.prog-figs b { color: var(--text); font-weight: 600; }
 .spin { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--line-2); border-top-color: var(--text); animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin, .tile.loading .tile-view::after { animation-duration: 3s; } * { transition-duration: .01ms !important; } }
@@ -253,8 +256,12 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px;
 .step.done .dot { background: var(--accent); border-color: var(--accent); }
 .step-title { font-weight: 600; }
 .step-detail { color: var(--text-3); font-size: 12.5px; min-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 460px; }
-.bar { height: 3px; background: var(--line); overflow: hidden; }
+.bar { height: 8px; background: var(--line); border-radius: 2px; overflow: hidden; }
 .bar-fill { height: 100%; width: 0; background: var(--accent); transition: width .3s ease; }
+.proc-figs { display: grid; grid-template-columns: auto auto 1fr; gap: 0 36px; margin: 14px 0 0; }
+.proc-figs dt { color: var(--text-3); font-size: 12px; }
+.proc-figs dd { margin: 2px 0 0; font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.proc-figs .prog-pct, .proc-figs .prog-elapsed { min-width: 3.2em; }
 .proc-foot { margin-top: 16px; color: var(--text-3); font-size: 12.5px; max-width: 52ch; }
 .proc-error { margin-top: 18px; padding: 12px 14px; border-left: 3px solid var(--red); background: var(--surface-2); color: var(--text); }
 #proc-back { margin-top: 16px; }
@@ -383,6 +390,10 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px;
 /* status in the title bar */
 .tb-status { display: inline-flex; align-items: center; gap: 8px; height: 26px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 2px; color: var(--text-2); font-size: 12px; }
 .tb-status[hidden] { display: none; }
+.tb-status { font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 1280px) { .tb-status .tb-elapsed { display: none; } }
+.prog-total { margin-top: 12px; }
+.prog-total .hint { margin-bottom: 6px; }
 
 /* ---------- transcript: a pleading page ---------- */
 .tr-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }

@@ -6,6 +6,7 @@
 // deleting lines -- is stored separately (review.json) with a history, and can be reverted line by line.
 (function () {
   const bcs = window.bcs;
+  const P = window.BCS.progress;
   const C = () => window.BCS.ctx;
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -675,13 +676,13 @@
     } else if (!st.model) {
       const m = TR.model;
       h = `<div class="card"><h4>Download the speech model</h4><p class="hint">One-time download (about ${st.modelSizeMB} MB). After that, transcription works offline and nothing leaves this computer.</p>
-        ${m && m.state === 'downloading' ? `<div class="progress"><div style="width:${Math.round(m.pct * 100)}%"></div></div><div class="hint" style="margin-top:8px">${Math.round(m.pct * 100)}%</div>` : `<button class="btn small primary" id="tr-dl">Download model</button>`}
+        ${m && m.state === 'downloading' ? `${P.html('model')}` : `<button class="btn small primary" id="tr-dl">Download model</button>`}
         ${m && m.state === 'error' ? `<p class="hint" style="color:var(--bad);margin-top:8px">${esc(m.error)}</p>` : ''}</div>`;
     } else if (TR.running) {
       const S = C().S;
       const names = Object.values(TR.progress).filter((p) => p.state === 'running').map((p) => { const c = S.cams.find((x) => x.id === p.groupId); return c ? c.shortLabel : ''; }).join(', ');
-      h = `<div class="card"><h4>Transcribing…</h4><div class="progress"><div style="width:${Math.round(TR.overall * 100)}%"></div></div>
-        <div class="row" style="margin-top:10px"><span class="hint">${Math.round(TR.overall * 100)}% · ${esc(names || 'starting')}${(() => { const d = Object.values(TR.progress).filter((p) => p.state === 'running' && p.device).map((p) => p.device)[0]; return d ? ' · on the ' + esc(d.starting ? d.name : d.gpu ? 'graphics card' : 'processor') : ''; })()}</span><button class="btn small" id="tr-cancel">Stop</button></div>
+      h = `<div class="card"><h4>Transcribing…</h4>${P.html('transcript')}
+        <div class="row" style="margin-top:10px"><span class="hint">${esc(names || 'starting')}${(() => { const d = Object.values(TR.progress).filter((p) => p.state === 'running' && p.device).map((p) => p.device)[0]; return d ? ' · on the ' + esc(d.starting ? d.name : d.gpu ? 'graphics card' : 'processor') : ''; })()}</span><button class="btn small" id="tr-cancel">Stop</button></div>
         <p class="hint" style="margin:8px 0 0">You can keep watching. Finished cameras appear below as they complete.</p></div>`;
     } else if (have < expected) {
       const mins = TR.data.audioMinutes || 0;
@@ -694,10 +695,10 @@
     if (!TR.running && have >= expected && expected > 0 && spkHave < expected) {
       const ss = TR.spkStatus || {};
       if (TR.spkRun.running) {
-        h += `<div class="card"><h4>Identifying speakers…</h4><div class="progress"><div style="width:${Math.round(TR.spkRun.overall * 100)}%"></div></div>
-          <div class="row" style="margin-top:10px"><span class="hint">${Math.round(TR.spkRun.overall * 100)}%</span><button class="btn small" id="spk-cancel">Stop</button></div></div>`;
+        h += `<div class="card"><h4>Identifying speakers…</h4>${P.html('speakers')}
+          <div class="row" style="margin-top:10px"><span class="hint">You can keep watching.</span><button class="btn small" id="spk-cancel">Stop</button></div></div>`;
       } else if (TR.spkModel && TR.spkModel.state === 'downloading') {
-        h += `<div class="card"><h4>Downloading speaker models…</h4><div class="progress"><div style="width:${Math.round(TR.spkModel.pct * 100)}%"></div></div></div>`;
+        h += `<div class="card"><h4>Downloading speaker models…</h4>${P.html('spkModel')}</div>`;
       } else {
         h += `<div class="card"><h4>Identify who is speaking</h4><p class="hint">Detects the different voices on each camera so lines can be labeled by speaker. ${ss.ready ? '' : 'One-time download of two small models (about 70 MB). '}Runs locally. You can name the voices and correct any line afterwards.</p>
           <button class="btn small primary" id="spk-go">${ss.ready ? 'Identify speakers' : 'Download and identify'}</button>${TR.spkError ? `<p class="hint" style="color:var(--bad);margin:8px 0 0">${esc(TR.spkError)}</p>` : ''}</div>`;
@@ -706,8 +707,8 @@
     if (TR.stale.size) h += `<div class="card"><h4>Edits not applied</h4><p class="hint">The transcript for ${TR.stale.size} source${TR.stale.size === 1 ? '' : 's'} was regenerated after you edited it, so those edits can’t be matched to the new lines and are hidden. They are still saved.</p></div>`;
     el.innerHTML = h;
     const bind = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
-    bind('#tr-dl', () => { TR.model = { state: 'downloading', pct: 0 }; bcs.invoke('transcript:downloadModel'); fillStatus(); });
-    bind('#tr-go', () => { TR.error = ''; TR.running = true; TR.progress = {}; TR.overall = 0; bcs.invoke('transcript:start', C().S.project.id); fillStatus(); });
+    bind('#tr-dl', () => { TR.model = { state: 'downloading', pct: 0 }; P.start('model'); bcs.invoke('transcript:downloadModel'); fillStatus(); });
+    bind('#tr-go', () => { TR.error = ''; TR.running = true; TR.progress = {}; TR.overall = 0; P.start('transcript'); bcs.invoke('transcript:start', C().S.project.id); fillStatus(); });
     bind('#tr-cancel', () => bcs.invoke('transcript:cancel'));
     bind('#spk-go', startSpeakers);
     bind('#spk-cancel', () => bcs.invoke('speakers:cancel'));
@@ -715,9 +716,10 @@
 
   function startSpeakers() {
     TR.spkError = '';
-    const run = () => { TR.spkRun = { running: true, overall: 0, progress: {} }; bcs.invoke('speakers:start', C().S.project.id); fillStatus(); };
+    const run = () => { TR.spkRun = { running: true, overall: 0, progress: {} }; P.start('speakers'); bcs.invoke('speakers:start', C().S.project.id); fillStatus(); };
     if (TR.spkStatus && TR.spkStatus.ready) return run();
     TR.spkModel = { state: 'downloading', pct: 0 };
+    P.start('spkModel');
     bcs.invoke('speakers:downloadModels');
     TR._afterSpkModel = run;
     fillStatus();
@@ -838,7 +840,7 @@
   bcs.on('transcript:progress', async (m) => {
     const S = C().S; if (!S.project) return;
     if (m.groupId != null) TR.progress[`${m.groupId}_${m.track}`] = m;
-    if (m.overall != null) TR.overall = m.overall;
+    if (m.overall != null) { TR.overall = m.overall; P.update('transcript', m.overall, 1, { skip: !!m.cached }); }
     if (m.state === 'error') { TR.error = m.error; TR.running = false; C().toast('Transcription stopped: ' + m.error, 8000); }
     if (m.state === 'done') { await load(); if (S.tab === 'transcript' && !TR.editing) C().renderPanel(); }
     if (m.state === 'finished' || m.state === 'cancelled') {
@@ -850,11 +852,11 @@
     }
     if (S.tab === 'transcript') fillStatus();
   });
-  bcs.on('transcript:model', async (m) => { TR.model = m; if (m.state === 'ready') TR.status = await bcs.invoke('transcript:status'); if (C().S.tab === 'transcript') fillStatus(); });
+  bcs.on('transcript:model', async (m) => { TR.model = m; if (m.pct != null) P.update('model', m.pct, 1); if (m.state === 'ready') TR.status = await bcs.invoke('transcript:status'); if (C().S.tab === 'transcript') fillStatus(); });
 
   bcs.on('speakers:progress', async (m) => {
     const S = C().S; if (!S.project) return;
-    if (m.overall != null) TR.spkRun.overall = m.overall;
+    if (m.overall != null) { TR.spkRun.overall = m.overall; P.update('speakers', m.overall, 1, { skip: !!m.cached }); }
     if (m.state === 'error') { TR.spkError = m.error; TR.spkRun.running = false; C().toast('Speaker detection stopped: ' + m.error, 8000); }
     if (m.state === 'done') { TR.spk = await bcs.invoke('speakers:get', S.project.id); buildLines(); if (S.tab === 'transcript' && !TR.editing) { fillList(); fillPeople(); } }
     if (m.state === 'finished' || m.state === 'cancelled') { TR.spkRun.running = false; await load(); if (S.tab === 'transcript') C().renderPanel(); return; }
@@ -862,6 +864,7 @@
   });
   bcs.on('speakers:model', async (m) => {
     TR.spkModel = m;
+    if (m.pct != null) P.update('spkModel', m.pct, 1);
     if (m.state === 'ready') { TR.spkStatus = await bcs.invoke('speakers:status'); const f = TR._afterSpkModel; TR._afterSpkModel = null; if (f) f(); }
     if (m.state === 'error') TR.spkError = m.error;
     if (C().S.tab === 'transcript') fillStatus();
