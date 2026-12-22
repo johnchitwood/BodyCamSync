@@ -435,6 +435,7 @@
     // Make local copies in the background (they make seeking instant), and measure seek speed meanwhile.
     if (S.autoProxies) setTimeout(() => { if (S.project === project) maybeAutoProxies(); }, 2500);
     setTimeout(autoBenchmark, 1800);
+    warnSkippedAudio(project);
   }
 
   // ---- stage -----------------------------------------------------------
@@ -812,6 +813,18 @@
   // they would take a big share of the disk. (A 20-camera case needs tens of gigabytes.)
   async function buildProxies() {
     for (const c of S.cams) if (c.visible && !c.file.proxyUrl) await bcs.invoke('proxy:build', S.project.id, c.id, c.angle);
+  }
+
+  // Tell the reviewer about audio tracks that couldn't be read, so a missing microphone isn't silently overlooked.
+  function warnSkippedAudio(project) {
+    const items = [];
+    for (const g of project.groups || []) for (const a of g.skippedAudio || []) {
+      const what = [a.codecTag && `format "${a.codecTag}"`, a.handler && `labelled "${a.handler}"`].filter(Boolean).join(', ');
+      items.push(`${g.label.split(' · ')[0]}: ${a.friendly}${what ? ` (${what})` : ''}`);
+    }
+    if (!items.length) return;
+    const shown = items.slice(0, 3).join('; ') + (items.length > 3 ? `; and ${items.length - 3} more` : '');
+    toast(`${items.length} audio track${items.length === 1 ? ' is' : 's are'} in a format this app can’t read and ${items.length === 1 ? 'was' : 'were'} left out: ${shown}. The other tracks work normally.`, 15000);
   }
 
   async function maybeAutoProxies() {
