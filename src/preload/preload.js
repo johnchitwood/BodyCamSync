@@ -1,7 +1,7 @@
 'use strict';
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
-const INVOKE = ['dialog:openFolder', 'dialog:openFiles', 'cache:clear', 'compact:start', 'compact:cancel', 'recents:list', 'project:open', 'project:get', 'project:setNudge', 'project:setPrefs', 'proxy:build', 'proxy:cancel', 'proxy:remove', 'disk:free','hash:start', 'hash:cancel', 'shell:reveal', 'ui:chrome', 'menu:popup', 'transcript:status', 'transcript:get', 'transcript:start', 'transcript:cancel', 'transcript:downloadModel', 'transcript:export', 'review:get', 'review:save', 'speakers:status', 'speakers:get', 'speakers:start', 'speakers:cancel', 'speakers:downloadModels', 'debug:capture', 'debug:write', 'debug:readB64','debug:quit', 'debug:resize'];
+const INVOKE = ['dialog:openFolder', 'dialog:openFiles', 'cache:clear', 'compact:start', 'compact:cancel', 'recents:list', 'project:open', 'project:get', 'project:setNudge', 'project:setPrefs', 'proxy:build', 'proxy:cancel', 'proxy:remove', 'disk:free','hash:start', 'hash:cancel', 'shell:reveal', 'ui:chrome', 'menu:popup', 'transcript:status', 'transcript:get', 'transcript:start', 'transcript:cancel', 'transcript:downloadModel', 'transcript:export', 'report:get', 'report:save', 'report:pick', 'report:paste', 'report:export', 'review:get', 'review:save', 'speakers:status', 'speakers:get', 'speakers:start', 'speakers:cancel', 'speakers:downloadModels', 'debug:capture', 'debug:write', 'debug:readB64','debug:quit', 'debug:resize'];
 const arg = (name) => {
   const a = process.argv.find((x) => x.startsWith(`--${name}=`));
   return a ? a.slice(name.length + 3) : '';

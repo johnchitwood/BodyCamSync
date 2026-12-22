@@ -15,6 +15,7 @@ const transcribe = require('./transcribe');
 const speakers = require('./speakers');
 const review = require('./review');
 const updater = require('./updater');
+const report = require('./report');
 
 let win = null;
 const DEBUG = !!process.env.BCS_DEBUG;
@@ -200,6 +201,25 @@ ipcMain.handle('transcript:export', async (_e, suggested, text) => {
   if (r.canceled || !r.filePath) return null;
   fs.writeFileSync(r.filePath, text, 'utf8');
   return r.filePath;
+});
+// Police report check: the report is read on this computer; marks and notes are saved in the app's own case folder.
+const validId = (id) => /^[a-f0-9]{8,16}$/.test(String(id));
+ipcMain.handle('report:get', (_e, id) => (validId(id) ? report.load(id) : null));
+ipcMain.handle('report:save', (_e, id, data) => { if (!validId(id)) throw new Error('unknown case'); return report.save(id, data); });
+ipcMain.handle('report:pick', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Choose a police report', properties: ['openFile'],
+    filters: [{ name: 'Reports', extensions: ['pdf', 'docx', 'md', 'markdown', 'txt'] }],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  try { return { report: await report.importFile(r.filePaths[0]) }; } catch (e) { return { error: String(e && e.message || e) }; }
+});
+ipcMain.handle('report:paste', (_e, name, text) => { try { return { report: report.importText(name, text) }; } catch (e) { return { error: String(e && e.message || e) }; } });
+ipcMain.handle('report:export', async (_e, suggested, doc) => {
+  const r = await dialog.showSaveDialog(win, { title: 'Export report check', defaultPath: path.join(app.getPath('documents'), String(suggested).replace(/[\\/:*?"<>|]/g, '_')), filters: [{ name: 'Word document', extensions: ['docx'] }] });
+  if (r.canceled || !r.filePath) return null;
+  try { fs.writeFileSync(r.filePath, await require('./reportDoc').build(doc)); return { path: r.filePath }; }
+  catch (e) { return { error: ['EBUSY', 'EPERM', 'EACCES'].includes(e.code) ? 'The document could not be saved. If it is open in Word, close it and export again.' : 'The document could not be saved: ' + e.message }; }
 });
 // Kept for older renderers; the window buttons now keep one fixed, high-contrast colour.
 ipcMain.handle('ui:chrome', () => true);

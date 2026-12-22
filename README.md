@@ -44,6 +44,14 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
   per transcript line (about a second). A name appears only after a reviewer assigns the voice to a person; machine-grouped
   voices show as "Speaker N" marked UNCONFIRMED.
 - Export (`.txt`) lists speakers and ends with the original machine text of every edited line.
+- Report check (Report tab): add a police report (PDF, Word, Markdown, text or pasted text) and each statement appears beside
+  the transcript moments that may bear on it. `src/main/report.js` reads the file on this computer and splits it into
+  statements with page cites; `src/renderer/reportMatch.js` ranks moments by shared words, quotations and common police
+  topics (Miranda, consent, field sobriety tests and so on) and shows why each was picked. Supported, Contradicted and Not
+  shown are always the reviewer's marks; nothing is marked automatically. Statements, marks, notes and attached moments are
+  kept in `reports.json` per case, with the previous save as `reports.json.bak`. The Word export lists the statements in view.
+  Matching compares words, so silent events (driving, balance, appearance) have to be found by watching. Scanned PDFs need
+  text recognition first; pages with no text are listed as a warning. `node scripts/test-report.js` checks all of this.
 - Models and caches: `~/Library/Application Support/BodyCamSync/models/` and `.../projects/<id>/`.
 
 ## Opening, storage, and layout
@@ -108,5 +116,5 @@ Differences from the Mac build:
   software x264.
 - The window buttons sit at the top right; shortcuts use Ctrl instead of ⌘.
 
-`npm run smoke` checks ffmpeg, the sync engine (finds a known offset to the millisecond), the speech engine and the
+`npm run smoke` checks the report code, ffmpeg, the sync engine (finds a known offset to the millisecond), the speech engine and the
 speaker-detection library on whichever platform it runs on.

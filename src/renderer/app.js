@@ -4,6 +4,7 @@
   const bcs = window.bcs;
   const TX = () => window.BCS.transcript;
   const CC = () => window.BCS.captions;
+  const RP = () => window.BCS.report;
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -385,7 +386,9 @@
     S.engine.on('source', updateTags);
     TX().reset();
     CC().reset();
-    TX().load().then(() => { if (S.tab === 'transcript' || S.tab === 'playback') renderPanel(); CC().refresh(); updateTransport(); });
+    RP().reset();
+    RP().load().then(() => { if (S.tab === 'report') renderPanel(); });
+    TX().load().then(() => { if (['transcript', 'report', 'playback'].includes(S.tab)) renderPanel(); CC().refresh(); updateTransport(); });
     if (!S._trWired) { S._trWired = true; S.engine.on('time', throttle(() => TX().markNow(false), 250)); }
     // Make local copies in the background (they make seeking instant), and measure seek speed meanwhile.
     if (S.autoProxies) setTimeout(() => { if (S.project === project) maybeAutoProxies(); }, 2500);
@@ -563,6 +566,7 @@
   // ---------- side panel ----------
   function selectTab(t) {
     S.tab = t;
+    $('.workspace').dataset.tab = t; // the Report tab needs a wider panel
     $$('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
     renderPanel();
   }
@@ -571,7 +575,7 @@
     const p = $('#panel');
     if (!S.project) return;
     const scroll = p.scrollTop;
-    ({ cameras: panelCameras, transcript: (el) => TX().panel(el), sync: panelSync, playback: panelPlayback, files: panelFiles }[S.tab])(p);
+    ({ cameras: panelCameras, transcript: (el) => TX().panel(el), report: (el) => RP().panel(el), sync: panelSync, playback: panelPlayback, files: panelFiles }[S.tab])(p);
     p.scrollTop = scroll;
   }, 120);
 
