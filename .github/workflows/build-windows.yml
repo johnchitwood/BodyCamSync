@@ -15,6 +15,11 @@ on:
         description: Build the separate "BodyCamSync Test" app
         type: boolean
         default: false
+      platform:
+        description: Computer to build for (Mac is only built as the test version)
+        type: choice
+        options: [windows, mac, both]
+        default: windows
   push:
     tags: ['v*']
 
@@ -26,6 +31,7 @@ permissions:
 
 jobs:
   windows:
+    if: ${{ inputs.platform != 'mac' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -108,6 +114,60 @@ jobs:
             dist/*.zip
             dist/*.blockmap
             dist/latest.yml
+          if-no-files-found: error
+
+  # "BodyCamSync Test" for Apple silicon Macs. The packaged app itself is started here and taken through a small case.
+  mac:
+    if: ${{ inputs.test_version && inputs.platform != 'windows' }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Built with everything linked in, for any Apple silicon Mac. Uses the graphics part of the chip through Metal.
+      - name: Build whisper.cpp (Metal)
+        run: |
+          git clone --depth 1 --branch "$WHISPER_CPP_TAG" https://github.com/ggml-org/whisper.cpp whisper.cpp
+          cmake -S whisper.cpp -B whisper.cpp/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16 -DGGML_OPENMP=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_SDL2=OFF
+          cmake --build whisper.cpp/build --target whisper-cli -j 4
+          cp whisper.cpp/build/bin/whisper-cli resources/mac/whisper-cli
+          otool -L resources/mac/whisper-cli
+          if otool -L resources/mac/whisper-cli | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib|/System)/'; then echo "whisper-cli needs a library that Macs don't have"; exit 1; fi
+
+      - name: Smoke test
+        env:
+          BCS_SMOKE_MODELS: 1
+        run: npm run smoke
+
+      - name: Test that saved work survives moves, long jobs and damage
+        run: npm test
+
+      - name: Build the test version
+        env:
+          TEST_NUMBER: ${{ github.run_number }}
+        run: npm run dist:mac:test
+
+      - name: Start the app from the disk image and take it through a small case
+        run: node scripts/check-mac-app.js
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: mac-check
+          path: mac-check/
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BodyCamSync-TEST-Mac
+          path: dist/BodyCamSync-TEST-Mac.dmg
           if-no-files-found: error
 
   # Only for tag pushes: attach the build to a public GitHub Release so it has a permanent download link.

@@ -196,8 +196,9 @@ Differences from the Mac build:
   software x264.
 - The window buttons sit at the top right; shortcuts use Ctrl instead of ⌘.
 
-Test version: run the Windows workflow by hand with `test_version` ticked (or `npm run dist:win:test`) to get "BodyCamSync
-Test". It installs beside the regular app, keeps its data in `%APPDATA%\BodyCamSync Test`, never updates itself and is never
+Test version: run the build workflow by hand with `test_version` ticked (or `npm run dist:win:test`) to get "BodyCamSync
+Test"; set `platform` to `mac` (or `npm run dist:mac:test`) for an Apple silicon Mac. It installs beside the regular app, keeps its data in `%APPDATA%\BodyCamSync Test`
+(Mac: `~/Library/Application Support/BodyCamSync Test`), never updates itself and is never
 published. File → Copy Cases from the Installed App… copies saved cases into it; the installed app's files are only read
 (`src/main/testBuild.js`).
 
