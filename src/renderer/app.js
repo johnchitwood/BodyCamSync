@@ -114,7 +114,7 @@
   }
 
   function updateTags() {
-    for (const c of S.cams) { const t = c.tile && $('.t-tag', c.tile); if (t) t.textContent = c.usingProxy ? 'Local copy' : ''; if (t) t.hidden = !c.usingProxy; }
+    for (const c of S.cams) { const t = c.tile && $('.t-tag', c.tile); if (t) t.textContent = c.usingProxy ? 'Local copy' : ''; if (t) t.hidden = !c.usingProxy; const q = c.tile && $('.t-filtered', c.tile); if (q) q.hidden = !c.filtered; }
   }
 
   // ---------- welcome ----------
@@ -385,7 +385,8 @@
     S.engine.on('source', updateTags);
     TX().reset();
     CC().reset();
-    TX().load().then(() => { if (S.tab === 'transcript' || S.tab === 'playback') renderPanel(); CC().refresh(); updateTransport(); });
+    window.BCS.findings.open();
+    TX().load().then(() => { if (S.tab !== 'cameras') renderPanel(); CC().refresh(); updateTransport(); });
     if (!S._trWired) { S._trWired = true; S.engine.on('time', throttle(() => TX().markNow(false), 250)); }
     // Make local copies in the background (they make seeking instant), and measure seek speed meanwhile.
     if (S.autoProxies) setTimeout(() => { if (S.project === project) maybeAutoProxies(); }, 2500);
@@ -406,7 +407,7 @@
       empty.innerHTML = `<b>No footage at this moment</b><span class="mono t-empty"></span>`;
       view.append(empty);
       const cap = document.createElement('div'); cap.className = 'tile-cap';
-      cap.innerHTML = `<span class="cap-l">${ctab(c)}<span class="t-label">${esc(c.shortLabel)}</span><span class="tag t-tag" hidden title="This picture is a smaller copy kept on this computer. The original file is unchanged."></span></span><span class="cap-r"><span class="mono t-time"></span><span class="spk">${I.speaker(13)}</span></span>`;
+      cap.innerHTML = `<span class="cap-l">${ctab(c)}<span class="t-label">${esc(c.shortLabel)}</span><span class="tag t-tag" hidden title="This picture is a smaller copy kept on this computer. The original file is unchanged."></span><span class="tag t-filtered" hidden title="You are hearing a filtered listening copy, not the original sound. Change it in the Analysis tab, Listening.">Filtered sound</span></span><span class="cap-r"><span class="mono t-time"></span><span class="spk">${I.speaker(13)}</span></span>`;
       t.append(view, cap);
       t.addEventListener('click', () => selectCam(c.id));
       t.addEventListener('dblclick', () => { selectCam(c.id); setMode(S.mode === 'grid' ? 'focus' : 'grid'); });
@@ -571,7 +572,7 @@
     const p = $('#panel');
     if (!S.project) return;
     const scroll = p.scrollTop;
-    ({ cameras: panelCameras, transcript: (el) => TX().panel(el), sync: panelSync, playback: panelPlayback, files: panelFiles }[S.tab])(p);
+    ({ cameras: panelCameras, transcript: (el) => TX().panel(el), analysis: (el) => window.BCS.findings.panel(el), sync: panelSync, playback: panelPlayback, files: panelFiles }[S.tab])(p);
     p.scrollTop = scroll;
   }, 120);
 
