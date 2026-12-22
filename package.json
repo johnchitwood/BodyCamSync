@@ -8,7 +8,7 @@
     "start": "electron .",
     "pack": "electron-builder --dir",
     "icon": "electron scripts/make-icon.js",
-    "smoke": "node scripts/smoke.js",
+    "smoke": "node scripts/smoke.js && node scripts/test-report.js",
     "test": "node scripts/test-case-safety.js",
     "pack:win": "electron-builder --win dir --x64",
     "dist:win": "electron-builder --win nsis zip --x64 --publish never"
@@ -23,8 +23,10 @@
   "dependencies": {
     "docx": "^9.19.0",
     "electron-updater": "^6.8.11",
+    "fflate": "^0.8.4",
     "ffmpeg-static": "^5.3.0",
     "ffprobe-static": "^3.1.0",
+    "pdfjs-dist": "^6.5.438",
     "sherpa-onnx-node": "^2.0.2"
   },
   "build": {
@@ -36,7 +38,12 @@
     },
     "files": [
       "src/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/@napi-rs/**",
+      "!node_modules/pdfjs-dist/{build,cmaps,iccs,image_decoders,standard_fonts,types,wasm,web}/**",
+      "!node_modules/pdfjs-dist/legacy/{image_decoders,web}/**",
+      "!node_modules/pdfjs-dist/legacy/build/*.{map,min.mjs}",
+      "!node_modules/pdfjs-dist/legacy/build/pdf.{sandbox,renderer}.mjs"
     ],
     "extraResources": [],
     "asarUnpack": [
