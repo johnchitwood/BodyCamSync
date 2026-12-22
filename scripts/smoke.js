@@ -1,6 +1,6 @@
 'use strict';
 // Platform smoke test (also run by the Windows build): ffmpeg/ffprobe run, the audio sync engine finds a
-// known offset to the millisecond, the speech engine and the speaker-detection library load.
+// known offset to the millisecond, progress estimates add up, the speech engine and the speaker-detection library load.
 //   node scripts/smoke.js
 const fs = require('fs');
 const os = require('os');
@@ -25,8 +25,12 @@ try {
   ff(['-i', ref, '-t', '150', '-c:a', 'pcm_s16le', a]);
   ff(['-ss', '7.35', '-i', ref, '-t', '150', '-c:a', 'pcm_s16le', b]);
   const A = dsp.readWav(a), B = dsp.readWav(b);
+  const reports = []; dsp.watchProgress((p) => reports.push(p));
   const r = dsp.correlatePair(A.samples || A, B.samples || B);
+  dsp.watchProgress(null);
   ok('sync engine finds the offset', r.ok && Math.abs(Math.abs(r.lag) - 7.35) < 0.002, `lag=${r.lag && r.lag.toFixed(4)} s (expected ±7.35)`);
+
+  ok('sync engine reports progress', reports.length > 10 && reports.every((p, i) => p <= 1 && (!i || p > reports[i - 1])), `${reports.length} reports, last ${reports[reports.length - 1]}`);
 
   // A path with spaces and non-ASCII characters (common on PCs)
   const odd = path.join(tmp, 'Reed, Rosemary é', 'Videos'); fs.mkdirSync(odd, { recursive: true });
@@ -67,6 +71,42 @@ try {
   ok('fingerprint re-check notices a changed file, every time', seen.join(' ') === 'new match changed changed', seen.join(' '));
   const docx = await require('../src/main/docs').build({ title: 'Test', footer: 'x', blocks: [{ h: 'Test' }, { table: { cols: [{ label: 'Line', w: 1 }, { label: 'Words', w: 5 }], rows: [['1', '¿Sí? \u0007 ok']] } }] });
   ok('Word document builds', docx.length > 2000 && docx.slice(0, 2).toString() === 'PK');
+  // Progress estimates (percent, elapsed, time left), run against a pretend clock
+  const { Meter, AnalysisMeter, clock, about } = require('../src/renderer/progress');
+  const near = (x, want, tol) => x !== null && Math.abs(x - want) <= tol;
+  let m = new Meter(0);
+  ok('no time estimate before there is enough to go on', m.eta(1) === null);
+  for (let s = 1; s <= 50; s++) m.update(s, 200, { now: s });
+  ok('time left at a steady speed', near(m.eta(50), 150, 2) && m.fraction() === 0.25, `${m.eta(50)} s (expected 150)`);
+  ok('counts down between reports', near(m.eta(51), 149, 2));
+  ok('grows when reports stop', m.eta(110) > 300, `${Math.round(m.eta(110))} s after a 60 s stall`);
+  for (let s = 51; s <= 150; s++) m.update(50 + (s - 50) * 0.5, 200, { now: s });
+  ok('follows a change of speed', near(m.eta(150), 200, 5), `${Math.round(m.eta(150))} s (expected 200)`);
+  m.update(0, 200, { now: 151 });
+  ok('starts over after a fallback, keeps elapsed time', m.eta(152) === null && m.snapshot(152).elapsed === 152);
+  m = new Meter(0); m.update(0.5, 1, { skip: true, now: 0.1 });
+  for (let s = 1; s <= 10; s++) m.update(0.5 + s * 0.01, 1, { now: s });
+  ok('work finished earlier does not inflate the speed', near(m.eta(10), 40, 2), `${m.eta(10)} s (expected 40)`);
+
+  // Opening a folder: 100 s of audio work, then 60 s of matching; an earlier folder read its audio 20% slower.
+  let learned = { audio: 1.2, sync: 1 };
+  const an = new AnalysisMeter({ rates: learned, onLearn: (r) => { learned = r; }, now: 0 });
+  const work = { audio: 100, sync: 60 };
+  let last = 0, monotonic = true, worst = 0, worstLater = 0;
+  const step = (phase, part, t) => {
+    an.update({ phase, part, work }, t);
+    const f = an.fraction(); if (f < last) monotonic = false; last = f;
+    if (t <= 0 || t >= 160) return;
+    const off = an.eta(t) === null ? 999 : Math.abs(an.eta(t) - (160 - t));
+    worst = Math.max(worst, off); if (t >= 10) worstLater = Math.max(worstLater, off);
+  };
+  for (let t = 0; t <= 100; t++) step('audio', t / 100, t);
+  for (let t = 100; t <= 160; t++) step('sync', Math.floor((t - 100) / 10) / 6, t);
+  step('done', 1, 160);
+  ok('folder estimate covers the steps still to come', worst <= 21 && worstLater <= 5, `off by at most ${worst.toFixed(1)} s of 160, ${worstLater.toFixed(1)} s once measured`);
+  ok('folder percent never goes backwards and ends at 100', monotonic && last === 1);
+  ok('step speeds are remembered', near(learned.audio, 1.1, 0.05) && near(learned.sync, 1, 0.05));
+  ok('times are written out', clock(75) === '1:15' && clock(3675) === '1:01:15' && about(134) === 'about 2 min 10 sec' && about(596) === 'about 10 min' && about(5400) === 'about 1 hr 30 min');
 
   // Speech engine
   const t = require('../src/main/transcribe');

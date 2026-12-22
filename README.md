@@ -34,6 +34,9 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
 
 - Transcripts: local whisper.cpp (`resources/mac/whisper-cli` on Mac, `resources/win/whisper-cli-gpu.exe` / `whisper-cli.exe` on Windows) with `ggml-large-v3-turbo-q5_0` + silero VAD. Runs on the graphics card (Metal on Mac, Vulkan on Windows) and falls back to the processor if the card can't be used. The progress line shows which one is in use.
 - Overrides (environment variables): `BCS_NO_GPU=1` transcribes on the processor only; `BCS_NO_HWACCEL=1` decodes video in software when making local copies.
+- Progress (`src/renderer/progress.js`): every long job shows percent complete, elapsed time and an estimate of the time
+  left, from the speed measured so far. Opening a folder also remembers how fast each step ran on this computer, to
+  start the next folder's estimate from real speeds.
 - Speakers: sherpa-onnx (pyannote segmentation + wespeaker embeddings, threshold 0.4, biased toward
   splitting a voice rather than merging two people). Runs in a child process (`src/main/diarWorker.js`).
   Voices under 25 s of speech are grouped as "Other voices". Detected voices are suggestions, not identifications.

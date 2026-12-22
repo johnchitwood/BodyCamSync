@@ -103,7 +103,9 @@ function makePool(n) {
     const w = new Worker(path.join(__dirname, 'syncWorker.js'));
     w.busy = false;
     w.on('message', (m) => {
-      const cb = pending.get(m.id); pending.delete(m.id);
+      const cb = pending.get(m.id);
+      if (m.progress != null) { if (cb && cb.onProgress) cb.onProgress(m.progress); return; }
+      pending.delete(m.id);
       w.busy = false;
       if (cb) m.error ? cb.reject(new Error(m.error)) : cb.resolve(m.result);
       const nxt = waiting.shift();
@@ -114,10 +116,10 @@ function makePool(n) {
   }
   function dispatch(w, job) { w.busy = true; pending.set(job.id, job.cb); w.postMessage(job.msg); }
   return {
-    run(aPath, bPath) {
+    run(aPath, bPath, onProgress) {
       return new Promise((resolve, reject) => {
         const id = ++seq;
-        const job = { id, msg: { id, aPath, bPath }, cb: { resolve, reject } };
+        const job = { id, msg: { id, aPath, bPath }, cb: { resolve, reject, onProgress } };
         const free = workers.find((w) => !w.busy);
         free ? dispatch(free, job) : waiting.push(job);
       });
@@ -144,23 +146,31 @@ async function syncGroups(groups, emit) {
   const wp = makePool(n);
   const pairs = [];
   for (let i = 0; i < groups.length; i++) for (let j = i + 1; j < groups.length; j++) pairs.push([i, j]);
-  let done = 0;
+  let done = 0, lastLabel = '';
+  const partial = new Map(); // pair -> how far along it is, 0..1
+  const report = () => {
+    const sum = [...partial.values()].reduce((a, p) => a + p, 0);
+    emit([`${done} of ${pairs.length} camera pair${pairs.length === 1 ? '' : 's'} compared`, lastLabel].filter(Boolean).join(' · '), sum / pairs.length);
+  };
   const edges = [];
   try {
     await pool(pairs, n, async ([i, j]) => {
       const A = groups[i].tracks.filter((t) => !t.silent);
       const B = groups[j].tracks.filter((t) => !t.silent);
-      let best = null;
+      let best = null, tried = 0;
+      const pair = `${i}-${j}`, combos = A.length * B.length;
       outer: for (const ta of A) {
         for (const tb of B) {
           let r;
-          try { r = await wp.run(ta.wav, tb.wav); } catch (e) { r = { ok: false, error: String(e) }; }
+          try { r = await wp.run(ta.wav, tb.wav, (p) => { partial.set(pair, (tried + p) / combos); report(); }); } catch (e) { r = { ok: false, error: String(e) }; }
+          tried++;
           if (r.ok && (!best || r.score > best.r.score)) best = { r, ta, tb };
           if (isStrong(r)) break outer;
         }
       }
       done++;
-      emit(`${groups[i].label} ↔ ${groups[j].label}`, done / pairs.length);
+      partial.set(pair, 1); lastLabel = `${groups[i].label} ↔ ${groups[j].label}`;
+      report();
       if (best) {
         const r = best.r;
         edges.push({ a: groups[i].id, b: groups[j].id, aTrack: best.ta.index, bTrack: best.tb.index, lag: r.lag, delta: -r.lag, spreadMs: r.spreadMs, agree: r.agree, good: r.good, total: r.total, score: r.score, driftPpm: r.driftPpm });
@@ -228,7 +238,14 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
   const pdir = store.dir(id);
   const saved = store.load(id);
   const prev = force ? null : saved;
-  const send = (phase, label, pct, detail) => emit({ phase, label, pct, detail });
+  // `part` is how far along the current step is (0..1). `work` says how much there is to do in the slow steps, once
+  // that is known, so the screen can estimate the time left: bytes to read, and seconds of audio to compare.
+  const SPAN = { scan: [0, 0.05], audio: [0.05, 0.6], sync: [0.6, 0.98], done: [0, 1] };
+  let work = null;
+  const send = (phase, label, pct, detail) => {
+    const [a, b] = SPAN[phase];
+    emit({ phase, label, pct, detail, part: Math.max(0, Math.min(1, (pct - a) / (b - a))), work });
+  };
 
   send('scan', selected ? 'Reading files' : 'Reading folder', 0);
   const skipped = [];
@@ -269,6 +286,10 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
       g.tracks = pg.tracks; g.audioSource = pg.audioSource; g.sourceKey = pg.sourceKey; g.extractVersion = EXTRACT_VERSION; }
     else todo.push(g);
   }
+  const syncAgain = groups.length > 1 && (todo.length > 0 || !(prev && prev.sync && prev.sync.key === SYNC_VERSION + '|' + groups.map((g) => g.id + ':' + g.sourceKey).join(',')));
+  work = { audio: 0, sync: 0 };
+  for (const g of todo) { const src = audioSource(g); if (src) work.audio += src.size; }
+  if (syncAgain) groups.forEach((a, i) => groups.slice(i + 1).forEach((b) => { work.sync += Math.max(a.files[0].duration || 0, b.files[0].duration || 0); }));
 
   // audio tracks no decoder exists for: left out of extraction, listed so the reviewer knows they weren't heard
   for (const g of groups) {
