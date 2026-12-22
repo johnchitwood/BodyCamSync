@@ -26,6 +26,7 @@
     "fflate": "^0.8.4",
     "ffmpeg-static": "^5.3.0",
     "ffprobe-static": "^3.1.0",
+    "onnxruntime-node": "^1.31.1",
     "pdfjs-dist": "^6.5.438",
     "sherpa-onnx-node": "^2.0.2"
   },
@@ -51,6 +52,10 @@
       "node_modules/sherpa-onnx-darwin-arm64/**",
       "node_modules/sherpa-onnx-win-x64/**",
       "src/main/diarWorker.js",
+      "src/main/visionWorker.js",
+      "src/main/visionCore.js",
+      "node_modules/onnxruntime-node/**",
+      "node_modules/onnxruntime-common/**",
       "node_modules/ffmpeg-static/ffmpeg",
       "node_modules/ffmpeg-static/ffmpeg.exe",
       "node_modules/ffprobe-static/bin/darwin/arm64/ffprobe",
@@ -72,7 +77,9 @@
         "!node_modules/ffprobe-static/bin/linux/**",
         "!node_modules/ffprobe-static/bin/win32/**",
         "!node_modules/ffprobe-static/bin/darwin/x64/**",
-        "!node_modules/sherpa-onnx-win-x64/**"
+        "!node_modules/sherpa-onnx-win-x64/**",
+        "!node_modules/onnxruntime-node/bin/napi-v*/win32/**",
+        "!node_modules/onnxruntime-node/bin/napi-v*/linux/**"
       ],
       "extraResources": [
         {
@@ -101,7 +108,10 @@
         "!node_modules/ffprobe-static/bin/linux/**",
         "!node_modules/ffprobe-static/bin/darwin/**",
         "!node_modules/ffprobe-static/bin/win32/ia32/**",
-        "!node_modules/sherpa-onnx-darwin-arm64/**"
+        "!node_modules/sherpa-onnx-darwin-arm64/**",
+        "!node_modules/onnxruntime-node/bin/napi-v*/darwin/**",
+        "!node_modules/onnxruntime-node/bin/napi-v*/linux/**",
+        "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**"
       ],
       "extraResources": [
         {

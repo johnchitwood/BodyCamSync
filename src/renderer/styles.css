@@ -678,3 +678,53 @@ mark { background: var(--hl); color: var(--text); border-radius: 1px; padding: 0
 .rp-foot { display: grid; gap: 12px; margin-top: 16px; font-size: 12px; color: var(--text-3); }
 .rp-foot details div { margin-top: 4px; user-select: text; }
 .rp-foot p { margin: 0; }
+/* ---------- Find tab: people and objects ---------- */
+.vz-bad { color: var(--bad) !important; margin: 8px 0 0; }
+.vz-show { margin-bottom: 14px; }
+.vz-pic { display: block; width: 44px; height: 44px; object-fit: cover; background: var(--surface-3); border-radius: 2px; flex: none; }
+.vz-pic.round { width: 36px; height: 36px; outline: 2px solid var(--sp); }
+.vz-pic.big { width: 84px; height: 84px; }
+.vz-person { border-top: 1px solid var(--line); }
+.vz-person:last-of-type { border-bottom: 1px solid var(--line); }
+.vz-head { display: flex; align-items: center; gap: 12px; width: 100%; padding: 9px 6px; background: none; border: 0; text-align: left; }
+.vz-head:hover { background: var(--surface-2); }
+.vz-head b { display: block; font-weight: 650; }
+.vz-head em { font-style: normal; font-size: 12px; color: var(--text-3); }
+.vz-head u { text-decoration: none; font-weight: 650; color: var(--warn); }
+.vz-body { padding: 4px 6px 14px; }
+.vz-sub { margin: 14px 0 6px; }
+.vz-sub b { font-size: 12.5px; }
+.vz-row { display: flex; align-items: center; gap: 6px; }
+.vz-row:hover { background: var(--surface-2); }
+.vz-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 4px; background: none; border: 0; text-align: left; }
+.vz-when { min-width: 0; }
+.vz-when .ctab { margin-right: 6px; }
+.vz-when em { display: block; font-style: normal; font-size: 11.5px; color: var(--text-3); }
+.vz-acts { display: flex; gap: 4px; flex: none; }
+.vz-level { margin: 12px 0 0; }
+.vz-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); gap: 6px; }
+.vz-grid button { position: relative; padding: 0; border: 0; background: none; }
+.vz-grid .vz-pic { width: 100%; height: auto; aspect-ratio: 1; }
+.vz-grid button span:last-child { position: absolute; right: 2px; bottom: 2px; padding: 0 4px; font-size: 10.5px; font-weight: 600; background: rgba(6, 9, 13, .78); color: #f4f5f2; border-radius: 2px; }
+.vz-grid button:hover .vz-pic { outline: 2px solid var(--line-2); }
+.vz-grid button.on .vz-pic { outline: 2px solid var(--red); }
+.vz-name { border: 1px solid var(--line-2); border-radius: var(--r); background: var(--surface-2); padding: 12px; margin-bottom: 10px; }
+.vz-name > .row:first-child { align-items: flex-start; }
+.vz-name .grow { flex: 1; min-width: 0; white-space: normal; }
+.vz-name form { display: flex; gap: 6px; margin-top: 8px; }
+.vz-name input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border-radius: 2px; border: 1px solid var(--line-2); background: var(--field); color: var(--text); user-select: text; }
+.vz-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.vz-chips button { height: 26px; padding: 0 9px; border: 1px solid var(--line-2); border-radius: var(--r); background: var(--field); font-size: 12px; font-weight: 550; }
+.vz-chips button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.vz-chips em { font-style: normal; opacity: .65; margin-left: 3px; }
+.vz-more { display: block; margin: 10px 0 0; font-size: 12px; }
+.vz-note { margin: 22px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
+
+/* boxes over the picture (screen only; never drawn into footage) */
+.vz-layer { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+.vz-box { position: absolute; padding: 0; background: none; border: 1.5px solid var(--sp); border-radius: 2px; box-shadow: 0 0 0 1px rgba(6, 9, 13, .55); }
+.vz-box.maybe { border-style: dashed; }
+.vz-box.face { pointer-events: auto; cursor: pointer; }
+.vz-box.face:hover { background: rgba(255, 255, 255, .12); }
+.vz-box span { position: absolute; left: -1.5px; bottom: 100%; max-width: 220px; padding: 1px 5px; font-size: 11px; font-weight: 650; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: rgba(6, 9, 13, .82); color: var(--sp); border-radius: 2px; }
+.vz-box span:empty { display: none; }

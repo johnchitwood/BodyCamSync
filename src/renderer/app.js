@@ -6,6 +6,7 @@
   const CC = () => window.BCS.captions;
   const NT = () => window.BCS.notes;
   const RP = () => window.BCS.report;
+  const VZ = () => window.BCS.vision;
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -406,7 +407,7 @@
 
   const savePrefs = debounce(() => {
     if (!S.project) return;
-    const prefs = { visible: {}, angle: {}, track: {}, mode: S.mode, active: S.engine.activeId, proxies: S.useProxies, autoProxies: S.autoProxies, captions: S.captions, capSpeakers: S.capSpeakers, capSize: S.capSize };
+    const prefs = { visible: {}, angle: {}, track: {}, mode: S.mode, active: S.engine.activeId, proxies: S.useProxies, autoProxies: S.autoProxies, captions: S.captions, capSpeakers: S.capSpeakers, capSize: S.capSize, vision: S.vision };
     for (const c of S.cams) { prefs.visible[c.id] = c.visible !== false; prefs.angle[c.id] = c.angle; if (c.track) prefs.track[c.id] = c.track.index; }
     S.project.prefs = prefs;
     bcs.invoke('project:setPrefs', S.project.id, prefs);
@@ -423,6 +424,7 @@
     S.captions = ['off', 'active', 'all'].includes(prefs.captions) ? prefs.captions : 'off';
     S.capSpeakers = prefs.capSpeakers !== false;
     S.capSize = ['s', 'm', 'l'].includes(prefs.capSize) ? prefs.capSize : 'm';
+    S.vision = ['off', 'selected', 'faces', 'all'].includes(prefs.vision) ? prefs.vision : 'selected'; // boxes on the video
     S.proxy = {};
     S.engine.useProxies = S.useProxies;
     S.engine.load(S.cams);
@@ -455,7 +457,8 @@
     NT().load();
     RP().reset();
     RP().load().then(() => { if (S.tab === 'report') renderPanel(); });
-    TX().load().then(() => { if (['transcript', 'report', 'playback'].includes(S.tab)) renderPanel(); CC().refresh(); updateTransport(); });
+    VZ().reset();
+    TX().load().then(() => { VZ().load(); if (['transcript', 'report', 'playback'].includes(S.tab)) renderPanel(); CC().refresh(); updateTransport(); });
     if (!S._trWired) { S._trWired = true; S.engine.on('time', throttle(() => TX().markNow(false), 250)); }
     // Make local copies in the background (they make seeking instant), and measure seek speed meanwhile.
     if (S.autoProxies) setTimeout(() => { if (S.project === project) maybeAutoProxies(); }, 2500);
@@ -608,9 +611,11 @@
     $('#btn-mark').onclick = () => NT().key('m');
     S.engine.on('time', onTime);
     S.engine.on('time', throttle(() => CC().update(), 90));
+    S.engine.on('time', () => VZ().draw());
     S.engine.on('state', updateTransport);
     S.engine.on('active', () => { layoutStage(); renderPanel(); CC().update(); });
-    S.engine.on('coverage', () => { onTime(); CC().update(); });
+    S.engine.on('coverage', () => { onTime(); CC().update(); VZ().draw(true); });
+    window.addEventListener('resize', () => VZ().draw(true));
 
     document.addEventListener('keydown', (e) => {
       if ($('#app').dataset.view !== 'workspace') return;
@@ -641,6 +646,7 @@
     S.tab = t;
     $('.workspace').dataset.tab = t; // the Report tab needs a wider panel
     $$('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
+    VZ().marks();
     renderPanel();
   }
 
@@ -649,7 +655,7 @@
     if (!S.project) return;
     if (S.tab === 'analysis') { window.BCS.findings.render(p); return; }
     const scroll = p.scrollTop;
-    ({ cameras: panelCameras, transcript: (el) => TX().panel(el), report: (el) => RP().panel(el), notes: (el) => NT().panel(el), sync: panelSync, playback: panelPlayback, files: panelFiles }[S.tab])(p);
+    ({ cameras: panelCameras, transcript: (el) => TX().panel(el), report: (el) => RP().panel(el), notes: (el) => NT().panel(el), find: (el) => VZ().panel(el), sync: panelSync, playback: panelPlayback, files: panelFiles }[S.tab])(p);
     p.scrollTop = scroll;
   }, 120);
 
@@ -995,7 +1001,7 @@
     $$('#tabs button').forEach((b) => { b.onclick = () => selectTab(b.dataset.tab); });
     renderTitlebar();
     window.BCS.app = { S, openFolder, setMode, selectTab, selectCam, runBenchmark, hms, toast };
-    window.BCS.ctx = { S, hms, toast, debounce, selectCam, selectTab, renderPanel, ctab, refreshTime: onTime };
+    window.BCS.ctx = { S, hms, toast, debounce, selectCam, selectTab, renderPanel, ctab, refreshTime: onTime, savePrefs };
     if (bcs.autotest) window.BCS.autotestReady = true;
   }
   init();

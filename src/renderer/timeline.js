@@ -57,6 +57,7 @@
     setNotes(list) { this.notes = list || []; this.dirty = true; }          // bookmarks
     setRange(a, b) { this.range = a == null && b == null ? null : [a, b]; this.dirty = true; } // clip start and end
     setClock(fn) { this.clock = fn; this.dirty = true; }                   // (T) => time of day, or null
+    setSpans(spans) { this.spans = spans || []; this.dirty = true; } // when the person or thing picked in the Find tab is seen
     fit() { this.v0 = 0; this.v1 = Math.max(1, this.engine.duration); this.dirty = true; }
     invalidate() { this.dirty = true; }
     // Analysis tab: functions, so flags and silences follow sync changes. flags: [{ t, n }], silences(cam): [{ s, e }]
@@ -259,6 +260,12 @@
             ctx.strokeStyle = rgba(red, 0.7); ctx.lineWidth = 1; ctx.beginPath();
             for (let x = a - lh; x < b + lh; x += 6) { ctx.moveTo(x, y + lh); ctx.lineTo(x + lh, y); }
             ctx.stroke(); ctx.restore();
+          }
+          for (const s of this.spans || []) {
+            if (s.cam !== c.id || s.t1 < this.v0 || s.t0 > this.v1) continue;
+            const a = clamp(this.t2x(s.t0), left, right), b = clamp(this.t2x(s.t1), left, right);
+            ctx.globalAlpha = s.faint ? 0.5 : 1; ctx.fillStyle = s.color;
+            ctx.fillRect(a, y + lh - 4, Math.max(2, b - a), 4); ctx.globalAlpha = 1;
           }
         }
       });

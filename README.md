@@ -69,6 +69,24 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
   text recognition first; pages with no text are listed as a warning. `node scripts/test-report.js` checks all of this.
 - Models and caches: `~/Library/Application Support/BodyCamSync/models/` and `.../projects/<id>/`.
 
+## Finding people and objects
+
+- Find tab → "Look through the video" (`src/main/vision.js`, run in a child process, `visionWorker.js`). Each camera's
+  original is read once, 5 pictures per second on the graphics card (DirectML on Windows, CoreML on Mac) or 3 on the
+  processor if the card can't be used. Results and small face pictures are kept in the case's app folder; no video, picture
+  or face data is sent anywhere.
+- Objects: people, vehicles, bags, bottles, knives, phones, dogs and a few more. There is no category for firearms,
+  Tasers, badges, drugs or paperwork. Things are joined from picture to picture into appearances, allowing for the
+  camera's own movement.
+- Faces: click a face in the video or in the tab and name it. The app compares that face with every other face **in this
+  case only** and asks about each possible match. A name is applied only when the reviewer says yes; suggestions are
+  measured only against confirmed faces, and two faces in one picture are never suggested as the same person. When a named
+  person turns away, the name stays with their body as a dashed box with a question mark.
+- Names are shared with the transcript's people. Decisions are saved in `review.json` under `faces`.
+- Models, downloaded once (176 MB) and checked against a fixed SHA-256: YOLOX m and s (Apache-2.0), YuNet (MIT), SFace
+  (Apache-2.0). Many better-known face models are licensed for research only and are not used. Runtime: ONNX Runtime (MIT).
+- Results are leads for a person to check, not identifications. Accuracy on real body camera footage has not been measured.
+
 ## Opening, storage, and layout
 
 - Open a whole folder, or just some files: "choose individual files", drop several files on the front screen,
@@ -178,5 +196,5 @@ Differences from the Mac build:
   software x264.
 - The window buttons sit at the top right; shortcuts use Ctrl instead of ⌘.
 
-`npm run smoke` checks the report code, ffmpeg, the sync engine (finds a known offset to the millisecond), the speech engine and the
-speaker-detection library on whichever platform it runs on.
+`npm run smoke` checks the report code, ffmpeg, the sync engine (finds a known offset to the millisecond), the speech engine, the
+speaker-detection library and people-and-object tracking (with `BCS_SMOKE_MODELS=1`, the models too) on whichever platform it runs on.
