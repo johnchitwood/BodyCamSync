@@ -28,7 +28,7 @@ const MODELS = {
 const GPU = process.platform === 'win32' ? 'dml' : process.platform === 'darwin' ? 'coreml' : null; // DirectML works on NVIDIA, AMD and Intel
 const FPS = { gpu: 5, cpu: 3 };       // pictures looked at per second of video
 const MAX_WIDTH = 1280;
-let gpuFailed = !!process.env.BCS_NO_GPU;
+let gpuFailed = !!process.env.BCS_NO_GPU, gpuError = '';
 
 const modelsDir = () => { const d = path.join(store.baseDir(), 'models'); fs.mkdirSync(d, { recursive: true }); return d; };
 const modelPath = (m) => path.join(modelsDir(), m.file);
@@ -37,7 +37,7 @@ const missing = () => Object.values(MODELS).filter((m) => !haveModel(m));
 
 function status() {
   const need = missing();
-  return { ready: !need.length, downloadMB: Math.round(need.reduce((a, m) => a + m.size, 0) / 1e6), gpu: !!GPU && !gpuFailed, running: !!current };
+  return { ready: !need.length, downloadMB: Math.round(need.reduce((a, m) => a + m.size, 0) / 1e6), gpu: !!GPU && !gpuFailed, gpuError, running: !!current };
 }
 
 // ---------- model download ----------
@@ -151,7 +151,7 @@ async function scanFile(id, g, f, onProgress, signal) {
       if (signal.aborted) throw new Error('cancelled');
       const video = /^VIDEO /.test(e.message);
       if (video && hwaccel) { hwaccel = false; continue; }   // the graphics card couldn't decode it; try the processor
-      if (!video && gpu) { gpuFailed = true; continue; }     // driver, memory or start-up trouble: use the processor from here on
+      if (!video && gpu) { gpuFailed = true; gpuError = e.message; continue; }     // driver, memory or start-up trouble: use the processor from here on
       throw new Error(e.message.replace(/^VIDEO /, 'This video could not be read: '));
     }
   }
