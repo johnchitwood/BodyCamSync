@@ -32,6 +32,9 @@
     "pdfjs-dist": "^6.5.438",
     "sherpa-onnx-node": "^2.0.2"
   },
+  "optionalDependencies": {
+    "@ffprobe-installer/darwin-arm64": "5.0.1"
+  },
   "build": {
     "appId": "com.bodycamsync.app",
     "productName": "BodyCamSync",
@@ -60,7 +63,7 @@
       "node_modules/onnxruntime-common/**",
       "node_modules/ffmpeg-static/ffmpeg",
       "node_modules/ffmpeg-static/ffmpeg.exe",
-      "node_modules/ffprobe-static/bin/darwin/arm64/ffprobe",
+      "node_modules/@ffprobe-installer/darwin-arm64/ffprobe",
       "node_modules/ffprobe-static/bin/win32/x64/ffprobe.exe"
     ],
     "mac": {
@@ -76,9 +79,7 @@
       "identity": null,
       "category": "public.app-category.video",
       "files": [
-        "!node_modules/ffprobe-static/bin/linux/**",
-        "!node_modules/ffprobe-static/bin/win32/**",
-        "!node_modules/ffprobe-static/bin/darwin/x64/**",
+        "!node_modules/ffprobe-static/bin/**",
         "!node_modules/sherpa-onnx-win-x64/**",
         "!node_modules/onnxruntime-node/bin/napi-v*/win32/**",
         "!node_modules/onnxruntime-node/bin/napi-v*/linux/**"

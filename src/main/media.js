@@ -10,10 +10,16 @@ function unpacked(p) {
 function findBin(name) {
   const env = process.env['BCS_' + name.toUpperCase()];
   if (env && fs.existsSync(env)) return env;
-  try {
-    const p = unpacked(name === 'ffmpeg' ? require('ffmpeg-static') : require('ffprobe-static').path);
-    if (p && fs.existsSync(p)) return p;
-  } catch (_) { /* fall through */ }
+  // The "arm64" Mac ffprobe inside ffprobe-static is really an Intel program, which needs Rosetta to run.
+  const appleSilicon = process.platform === 'darwin' && process.arch === 'arm64';
+  const bundled = name === 'ffmpeg' ? [() => require('ffmpeg-static')]
+    : [...(appleSilicon ? [() => path.join(path.dirname(require.resolve('@ffprobe-installer/darwin-arm64/package.json')), 'ffprobe')] : []), () => require('ffprobe-static').path];
+  for (const find of bundled) {
+    try {
+      const p = unpacked(find());
+      if (p && fs.existsSync(p)) return p;
+    } catch (_) { /* fall through */ }
+  }
   const dirs = process.platform === 'win32' ? [] : ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'];
   for (const dir of dirs) {
     const p = path.join(dir, name);
