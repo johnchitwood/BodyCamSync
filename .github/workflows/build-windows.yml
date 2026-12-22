@@ -66,7 +66,9 @@ jobs:
           cmake --build whisper.cpp/build-vk --config Release --target whisper-cli -j 4
           Copy-Item whisper.cpp/build-vk/bin/Release/whisper-cli.exe resources/win/whisper-cli-gpu.exe
 
-      - name: Smoke test (ffmpeg, sync engine, speech engines, speaker detection)
+      - name: Smoke test (ffmpeg, sync engine, speech engines, speaker detection, people and objects)
+        env:
+          BCS_SMOKE_MODELS: 1   # also download the people-and-objects models and look through a short made-up video
         run: npm run smoke
 
       - name: Build installer and portable zip

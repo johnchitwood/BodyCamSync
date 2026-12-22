@@ -54,6 +54,7 @@
       this.fit();
     }
     setMarks(times) { this.marks = times || []; this.dirty = true; }
+    setSpans(spans) { this.spans = spans || []; this.dirty = true; } // when the person or thing picked in the Find tab is seen
     fit() { this.v0 = 0; this.v1 = Math.max(1, this.engine.duration); this.dirty = true; }
     invalidate() { this.dirty = true; }
 
@@ -243,6 +244,12 @@
             const a = clamp((m / 255 - 0.22) / 0.72, 0, 1);
             const half = Math.max(0.5, a * (lh / 2 - 2));
             ctx.fillRect(x, mid - half, 1, half * 2);
+          }
+          for (const s of this.spans || []) {
+            if (s.cam !== c.id || s.t1 < this.v0 || s.t0 > this.v1) continue;
+            const a = clamp(this.t2x(s.t0), left, right), b = clamp(this.t2x(s.t1), left, right);
+            ctx.globalAlpha = s.faint ? 0.5 : 1; ctx.fillStyle = s.color;
+            ctx.fillRect(a, y + lh - 4, Math.max(2, b - a), 4); ctx.globalAlpha = 1;
           }
         }
       });

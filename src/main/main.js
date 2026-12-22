@@ -15,6 +15,7 @@ const transcribe = require('./transcribe');
 const speakers = require('./speakers');
 const review = require('./review');
 const updater = require('./updater');
+const vision = require('./vision');
 
 let win = null;
 const DEBUG = !!process.env.BCS_DEBUG;
@@ -114,7 +115,7 @@ app.whenReady().then(() => {
   updater.init(() => win);
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
-app.on('window-all-closed', () => { jobs.cancelProxies(); jobs.cancelHash(); app.quit(); });
+app.on('window-all-closed', () => { jobs.cancelProxies(); jobs.cancelHash(); vision.cancel(); app.quit(); });
 
 // ---------- IPC ----------
 ipcMain.handle('dialog:openFolder', async () => {
@@ -195,6 +196,11 @@ ipcMain.handle('speakers:get', (_e, id) => speakers.getSpeakers(id));
 ipcMain.handle('speakers:start', (_e, id) => { speakers.diarizeProject(id, (m) => send('speakers:progress', m)); return true; });
 ipcMain.handle('speakers:cancel', () => { speakers.cancel(); return true; });
 ipcMain.handle('speakers:downloadModels', () => { speakers.downloadModels((m) => send('speakers:model', m)); return true; });
+ipcMain.handle('vision:status', () => vision.status());
+ipcMain.handle('vision:get', (_e, id) => vision.getResults(id));
+ipcMain.handle('vision:start', (_e, id, slots) => { vision.scanProject(id, Array.isArray(slots) ? slots : [], (m) => send('vision:progress', m)); return true; });
+ipcMain.handle('vision:cancel', () => { vision.cancel(); return true; });
+ipcMain.handle('vision:downloadModels', () => { vision.downloadModels((m) => send('vision:model', m)); return true; });
 ipcMain.handle('transcript:export', async (_e, suggested, text) => {
   const r = await dialog.showSaveDialog(win, { title: 'Export transcript', defaultPath: path.join(app.getPath('documents'), suggested), filters: [{ name: 'Text', extensions: ['txt'] }] });
   if (r.canceled || !r.filePath) return null;

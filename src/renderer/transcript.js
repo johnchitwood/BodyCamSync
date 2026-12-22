@@ -345,6 +345,7 @@
         if (!TR.review.people.some((p) => p.id === sn.person.id)) TR.review.people.splice(Math.min(sn.at, TR.review.people.length), 0, sn.person);
         for (const [gk, c] of sn.clusters) if (TR.review.clusters[gk]) TR.review.clusters[gk][c] = sn.person.id;
         for (const [key, ed] of sn.lines) TR.review.lines[key] = ed;
+        for (const key of sn.faces || []) if (TR.review.faces.yes[key]) TR.review.faces.yes[key] = sn.person.id;
       } else if (x.kind === 'voice') TR.review.clusters[x.gk] = JSON.parse(x.prevClusters);
       else if (x.prev === null) delete TR.review.lines[x.key];
       else TR.review.lines[x.key] = x.prev;
@@ -360,6 +361,7 @@
     const used = new Set();
     for (const m of Object.values(TR.review.clusters)) for (const v of Object.values(m)) if (v) used.add(v);
     for (const ed of Object.values(TR.review.lines)) { if (ed.person) used.add(ed.person); (ed.parts || []).forEach((p) => { if (p.person) used.add(p.person); }); }
+    for (const v of Object.values((TR.review.faces || {}).yes || {})) used.add(v); // named from a face in the Find tab
     TR.review.people = TR.review.people.filter((p) => used.has(p.id) || !(createdIds.includes(p.id) || /^Unnamed person \d+$/.test(p.name)));
   }
 
@@ -631,6 +633,12 @@
     if (!p) { p = { id: newId(), name, color: PALETTE[TR.review.people.length % PALETTE.length] }; TR.review.people.push(p); }
     setCluster(gk, c, p.id);
   }
+  // The person with this name, added to the case if new. Used by the Find tab, which shares these people.
+  function personNamed(name) {
+    let p = TR.review.people.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    if (!p) { p = { id: newId(), name, color: PALETTE[TR.review.people.length % PALETTE.length] }; TR.review.people.push(p); persist(); }
+    return p;
+  }
   function mergePeople(fromId, intoId) {
     const from = personById(fromId), into = personById(intoId); if (!from || !into || fromId === intoId) return;
     const snap = { person: JSON.parse(JSON.stringify(from)), at: TR.review.people.findIndex((p) => p.id === fromId), clusters: [], lines: [] };
@@ -639,6 +647,8 @@
       if (ed.person === fromId || (ed.parts && ed.parts.some((p) => p.person === fromId))) snap.lines.push([key, JSON.parse(JSON.stringify(ed))]);
       if (ed.person === fromId) ed.person = intoId; if (ed.parts) ed.parts.forEach((p) => { if (p.person === fromId) p.person = intoId; });
     }
+    const F = TR.review.faces;
+    if (F) { snap.faces = Object.keys(F.yes).filter((k) => F.yes[k] === fromId); for (const k of snap.faces) F.yes[k] = intoId; }
     TR.review.people = TR.review.people.filter((p) => p.id !== fromId);
     const entry = { at: Date.now(), kind: 'merge', key: '', t: 0, cam: '', from: from.name, to: into.name, snap, batch: TR._batch || undefined };
     TR.review.log.push(entry);
@@ -649,6 +659,7 @@
     const p = personById(id); if (!p) return;
     for (const gk of Object.keys(TR.review.clusters)) for (const c of Object.keys(TR.review.clusters[gk])) if (TR.review.clusters[gk][c] === id) delete TR.review.clusters[gk][c];
     for (const ed of Object.values(TR.review.lines)) { if (ed.person === id) delete ed.person; if (ed.parts) ed.parts.forEach((q) => { if (q.person === id) delete q.person; }); }
+    const F = TR.review.faces; if (F) for (const k of Object.keys(F.yes)) if (F.yes[k] === id) delete F.yes[k];
     TR.review.people = TR.review.people.filter((x) => x.id !== id);
     persist(); afterChange();
   }
@@ -755,7 +766,7 @@
     const log = TR.review.log.filter((e) => e.kind !== 'person').slice(-60).reverse();
     if (!log.length) return '<div class="hint">No edits yet.</div>';
     const when = (t) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-    const label = { text: 'Edited text', speaker: 'Changed speaker', voice: 'Named a voice', delete: 'Deleted line', restore: 'Restored line', split: 'Split line', unsplit: 'Rejoined line', revert: 'Reverted to machine text', merge: 'Merged people' };
+    const label = { text: 'Edited text', speaker: 'Changed speaker', voice: 'Named a voice', delete: 'Deleted line', restore: 'Restored line', split: 'Split line', unsplit: 'Rejoined line', revert: 'Reverted to machine text', merge: 'Merged people', face: 'Reviewed a face' };
     return log.map((e) => `<div class="hl"><div class="hl-top"><b>${label[e.kind] || e.kind}</b><span>${when(e.at)}</span></div>${e.t ? `<div class="hint">${C().hms(e.t)} · ${esc(e.cam)}</div>` : ''}${e.from || e.to ? `<div class="hl-diff">${e.from ? `<s>${esc(e.from).slice(0, 140)}</s>` : ''}${e.to ? `<span>${esc(e.to).slice(0, 140)}</span>` : ''}</div>` : ''}</div>`).join('');
   }
 
@@ -878,5 +889,5 @@
   });
 
   window.BCS = window.BCS || {};
-  window.BCS.transcript = { reset, load, panel, markNow, TR, buildLines, exportText, mergePeople, undoLast };
+  window.BCS.transcript = { reset, load, panel, markNow, TR, buildLines, exportText, mergePeople, undoLast, persist, personNamed };
 })();
