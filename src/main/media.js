@@ -51,8 +51,8 @@ async function proxyEncoder() {
 // ---------- probing ----------
 function probe(file) {
   return new Promise((resolve, reject) => {
-    execFile(FFPROBE, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { maxBuffer: 1 << 26 }, (err, out) => {
-      if (err) return reject(err);
+    execFile(FFPROBE, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { maxBuffer: 1 << 26 }, (err, out, errOut) => {
+      if (err) { const why = String(errOut || '').trim().split('\n').pop().replace(file, '').replace(/^[:\s]+/, ''); return reject(new Error(why || err.message)); }
       try { resolve(JSON.parse(out)); } catch (e) { reject(e); }
     });
   });
@@ -108,16 +108,21 @@ function summarize(file, stat, info, trackNames = []) {
 // ---------- scanning ----------
 const VIDEO_EXT = new Set(['.mp4', '.m4v', '.mov', '.mkv', '.avi', '.mts', '.m2ts', '.wmv', '.webm']);
 
-function listVideos(root, maxDepth = 3) {
+// Video formats the app does not open. They are reported, so a camera is never missing without a word.
+const OTHER_VIDEO_EXT = new Set(['.asf', '.mpg', '.mpeg', '.ts', '.m2v', '.3gp', '.flv', '.f4v', '.vob', '.ogv', '.mxf', '.divx', '.264', '.h264', '.265', '.h265', '.hevc', '.dav', '.g64', '.g64x', '.ave', '.avc']);
+
+// `skipped` (optional) collects { path, reason, detail } for everything that was left out.
+function listVideos(root, maxDepth = 3, skipped = []) {
   const out = [];
   const walk = (dir, depth) => {
     let ents = [];
-    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { skipped.push({ path: dir, reason: 'folder', detail: e.code || e.message }); return; }
     for (const e of ents) {
       if (e.name.startsWith('.')) continue;
       const p = path.join(dir, e.name);
-      if (e.isDirectory()) { if (depth < maxDepth) walk(p, depth + 1); }
+      if (e.isDirectory()) { if (depth < maxDepth) walk(p, depth + 1); else skipped.push({ path: p, reason: 'depth' }); }
       else if (VIDEO_EXT.has(path.extname(e.name).toLowerCase())) out.push(p);
+      else if (OTHER_VIDEO_EXT.has(path.extname(e.name).toLowerCase())) skipped.push({ path: p, reason: 'format' });
     }
   };
   walk(root, 0);

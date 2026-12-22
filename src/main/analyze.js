@@ -193,32 +193,38 @@ function solve(groups, edges) {
 
 // ---------- main entry ----------
 // `files` (optional): a hand-picked list of video files, used instead of scanning a whole folder.
-async function analyze(folder, { emit, force = false, files: selected = null }) {
+// `notFrom` (optional): earlier cases the user said this one is not a continuation of.
+async function analyze(folder, { emit, force = false, files: selected = null, notFrom = [] }) {
   const id = selected ? store.idForFiles(selected) : store.idFor(folder);
   const pdir = store.dir(id);
-  const prev = force ? null : store.load(id);
+  const saved = store.load(id);
+  const prev = force ? null : saved;
   const send = (phase, label, pct, detail) => emit({ phase, label, pct, detail });
 
   send('scan', selected ? 'Reading files' : 'Reading folder', 0);
-  const paths = selected ? selected.filter((p) => fs.existsSync(p)).sort() : media.listVideos(folder);
+  const skipped = [];
+  const paths = selected ? selected.filter((p) => fs.existsSync(p)).sort() : media.listVideos(folder, 3, skipped);
+  if (selected) for (const p of selected) if (!fs.existsSync(p)) skipped.push({ path: p, reason: 'missing' });
   if (!paths.length) throw new Error(selected ? 'None of the selected files could be found.' : 'No video files found in that folder.');
 
   const prevFiles = new Map();
   if (prev) for (const g of prev.groups) for (const f of g.files) prevFiles.set(fileKey(f), f);
   let scanned = 0;
   const summaries = await pool(paths, 4, async (p) => {
-    const st = fs.statSync(p);
+    let st;
+    try { st = fs.statSync(p); } catch (e) { scanned++; skipped.push({ path: p, reason: 'unreadable', detail: e.code || e.message }); return null; }
     const k = `${p}|${st.size}|${Math.round(st.mtimeMs)}`;
     let s = prevFiles.get(k);
     if (s && s.summaryVersion !== 3) s = null;
     if (!s) {
-      try { s = media.summarize(p, st, await media.probe(p), await readSoundTrackNames(p)); } catch (e) { s = null; }
+      try { s = media.summarize(p, st, await media.probe(p), await readSoundTrackNames(p)); } catch (e) { s = null; skipped.push({ path: p, reason: 'unreadable', detail: String((e && e.message) || e).slice(0, 300) }); }
     }
     scanned++;
     send('scan', 'Reading folder', (scanned / paths.length) * 0.05, path.basename(p));
     return s;
   });
   const files = summaries.filter(Boolean);
+  if (!files.length) throw new Error(`None of the ${paths.length} video file${paths.length === 1 ? '' : 's'} could be read. ${skipped.filter((x) => x.reason === 'unreadable').slice(0, 3).map((x) => `${path.basename(x.path)}: ${x.detail}`).join('; ')}`);
   const groups = media.groupFiles(files);
 
   // reuse prior audio analysis where the source file is unchanged
@@ -267,18 +273,33 @@ async function analyze(folder, { emit, force = false, files: selected = null }) 
     sync = { key: syncKey, edges: [], residuals: [], solvedAt: Date.now() };
   }
 
+  // Read the saved case again: the user may have changed something while this ran.
+  const now = store.load(id) || saved || {};
+  // "Re-analyze" keeps manual adjustments too, except on a camera whose computed position came out different:
+  // an adjustment made to the old position would be wrong there. Those are listed so the user can redo them.
+  const nudges = { ...(now.nudges || {}) };
+  const droppedNudges = [];
+  if (force && saved) for (const g of groups) {
+    const was = (saved.groups || []).find((x) => x.id === g.id);
+    if (nudges[g.id] && was && Math.abs((was.start || 0) - g.start) > 0.005) { droppedNudges.push({ id: g.id, seconds: nudges[g.id] }); delete nudges[g.id]; }
+  }
+
   const project = {
     id, folder: path.resolve(folder), version: 1,
     name: selected ? `${projectName(path.resolve(folder))} · ${paths.length} file${paths.length === 1 ? '' : 's'}` : projectName(path.resolve(folder)),
     selection: selected ? [...paths] : null,
     groups, sync,
-    nudges: (prev && prev.nudges) || {},
-    prefs: (prev && prev.prefs) || {},
-    hashes: (prev && prev.hashes) || {},
+    skipped: skipped.map((x) => ({ ...x, name: path.basename(x.path) })),
+    nudges,
+    prefs: now.prefs || {},
+    hashes: now.hashes || {},
+    earlierHashes: now.earlierHashes || [],
+    earlierFolders: now.earlierFolders || [],
+    notFrom: [...new Set([...(now.notFrom || []), ...notFrom])],
   };
   store.save(id, project);
   send('done', 'Ready', 1);
-  return project;
+  return { ...project, droppedNudges };
 }
 
 // Add file:// URLs for the renderer (kept out of the saved JSON).

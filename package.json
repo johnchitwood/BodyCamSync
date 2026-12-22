@@ -9,6 +9,7 @@
     "pack": "electron-builder --dir",
     "icon": "electron scripts/make-icon.js",
     "smoke": "node scripts/smoke.js",
+    "test": "node scripts/test-case-safety.js",
     "pack:win": "electron-builder --win dir --x64",
     "dist:win": "electron-builder --win nsis zip --x64 --publish never"
   },

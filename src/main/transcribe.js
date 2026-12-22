@@ -131,19 +131,24 @@ function parseWhisperJson(json) {
   return out;
 }
 
-// Whisper invents text over silence and noise. Drop the common signatures.
+// Whisper invents text over silence and noise, with some common signatures: stock phrases, and the same line over
+// and over. The same words can also be real ("Stop. Stop. Stop."), so nothing with words in it is thrown away:
+// these lines go to `omitted` with the reason, and the transcript shows them marked for checking.
+// `segments` keeps its numbering, because saved corrections refer to it.
+const EMPTY = [/^\[?\s*(blank[_ ]audio|silence)\s*\]?$/i, /^[♪♫\s.\-–—]+$/];
 function clean(segs) {
-  const out = [];
-  let dropped = 0;
+  const out = [], omitted = [];
+  let dropped = 0; // nothing but silence markers or punctuation
   for (const s of segs) {
-    if (NOISE.some((re) => re.test(s.text))) { dropped++; continue; }
+    if (EMPTY.some((re) => re.test(s.text))) { dropped++; continue; }
+    if (NOISE.some((re) => re.test(s.text))) { omitted.push({ ...s, reason: 'phrase' }); continue; }
     const prev = out[out.length - 1];
     const prev2 = out[out.length - 2];
-    const norm = (t) => t.toLowerCase().replace(/[^a-z0-9 ]/g, '').trim();
-    if (prev && norm(prev.text) === norm(s.text) && prev2 && norm(prev2.text) === norm(s.text)) { dropped++; continue; } // repetition loop
+    const norm = (t) => t.toLowerCase().replace(/[^\p{L}\p{M}\p{N} ]/gu, '').trim();
+    if (prev && norm(prev.text) === norm(s.text) && prev2 && norm(prev2.text) === norm(s.text)) { omitted.push({ ...s, reason: 'repeat' }); continue; } // repetition loop
     out.push(s);
   }
-  return { segments: out, dropped };
+  return { segments: out, omitted, dropped };
 }
 
 // ---------- running ----------
@@ -232,7 +237,20 @@ function trackList(project) {
 function cachePath(projectId, g, t) { const d = path.join(store.dir(projectId), 'transcripts'); fs.mkdirSync(d, { recursive: true }); return path.join(d, `${g.id}_${t.index}.json`); }
 function trackKey(t) { let sz = 0; try { sz = fs.statSync(t.wav).size; } catch (_) { /* ignore */ } return `${CACHE_VERSION}|${MODEL_NAME}|${sz}`; }
 
-async function transcribeProject(projectId, emit) {
+// A transcript is current if it was made from this audio with this model. Its key may carry a suffix (see newKey).
+const isCurrent = (c, t) => { const k = trackKey(t); return !!c && typeof c.key === 'string' && (c.key === k || c.key.startsWith(k + '|')); };
+// Made by a version that threw lines away instead of keeping them
+const isIncomplete = (c) => !Array.isArray(c.omitted) && c.dropped > 0;
+// Corrections are tied to a transcript's key. Making it again keeps the key only if every line came out the same,
+// so a correction can never land on a different line.
+function newKey(old, segments, t) {
+  if (!isCurrent(old, t)) return trackKey(t);
+  const same = old.segments.length === segments.length && old.segments.every((s, i) => s.text === segments[i].text && s.s === segments[i].s && s.e === segments[i].e);
+  return same ? old.key : `${trackKey(t)}|${Date.now()}`;
+}
+
+// redo: also make transcripts again that an older version left lines out of
+async function transcribeProject(projectId, emit, { redo = false } = {}) {
   if (current) return;
   const project = store.load(projectId);
   if (!project) return;
@@ -248,13 +266,13 @@ async function transcribeProject(projectId, emit) {
       const dur = g.files[0].duration || 0;
       let cached = null;
       try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { /* none */ }
-      if (cached && cached.key === trackKey(t)) { doneDur += dur; emit({ groupId: g.id, track: t.index, state: 'done', overall: doneDur / totalDur, cached: true }); continue; }
+      if (isCurrent(cached, t) && !(redo && isIncomplete(cached))) { doneDur += dur; emit({ groupId: g.id, track: t.index, state: 'done', overall: doneDur / totalDur, cached: true }); continue; }
       emit({ groupId: g.id, track: t.index, state: 'running', pct: 0, overall: doneDur / totalDur });
       try {
         let device = null;
         const json = await transcribeWav(t.wav, (p) => emit({ groupId: g.id, track: t.index, state: 'running', pct: p, overall: (doneDur + dur * p) / totalDur, device }), ac.signal, (d) => { device = d; });
-        const { segments, dropped } = clean(parseWhisperJson(json));
-        fs.writeFileSync(file, JSON.stringify({ key: trackKey(t), model: MODEL_NAME, at: Date.now(), device: device && device.name, dropped, segments }));
+        const { segments, omitted, dropped } = clean(parseWhisperJson(json));
+        fs.writeFileSync(file, JSON.stringify({ key: newKey(cached, segments, t), model: MODEL_NAME, at: Date.now(), device: device && device.name, dropped, omitted, segments }));
         doneDur += dur;
         emit({ groupId: g.id, track: t.index, state: 'done', overall: doneDur / totalDur, device });
       } catch (e) {
@@ -276,11 +294,11 @@ function getTranscripts(projectId) {
   for (const { g, t } of trackList(project)) {
     try {
       const c = JSON.parse(fs.readFileSync(cachePath(projectId, g, t), 'utf8'));
-      if (c.key === trackKey(t)) tracks.push({ groupId: g.id, track: t.index, friendly: t.friendly, key: c.key, segments: c.segments, dropped: c.dropped });
+      if (isCurrent(c, t)) tracks.push({ groupId: g.id, track: t.index, friendly: t.friendly, key: c.key, segments: c.segments, omitted: c.omitted || [], leftOut: isIncomplete(c) ? c.dropped : 0 });
     } catch (_) { /* not transcribed yet */ }
   }
   const audioMinutes = Math.round(trackList(project).reduce((a, { g }) => a + (g.files[0].duration || 0), 0) / 60);
   return { tracks, expected: trackList(project).length, audioMinutes, running: !!current };
 }
 
-module.exports = { deviceFromLog, status, downloadModels, transcribeProject, cancel, getTranscripts };
+module.exports = { clean, newKey, deviceFromLog, status, downloadModels, transcribeProject, cancel, getTranscripts };
