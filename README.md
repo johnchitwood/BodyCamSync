@@ -196,5 +196,10 @@ Differences from the Mac build:
   software x264.
 - The window buttons sit at the top right; shortcuts use Ctrl instead of ⌘.
 
+Test version: run the Windows workflow by hand with `test_version` ticked (or `npm run dist:win:test`) to get "BodyCamSync
+Test". It installs beside the regular app, keeps its data in `%APPDATA%\BodyCamSync Test`, never updates itself and is never
+published. File → Copy Cases from the Installed App… copies saved cases into it; the installed app's files are only read
+(`src/main/testBuild.js`).
+
 `npm run smoke` checks the report code, ffmpeg, the sync engine (finds a known offset to the millisecond), the speech engine, the
 speaker-detection library and people-and-object tracking (with `BCS_SMOKE_MODELS=1`, the models too) on whichever platform it runs on.
