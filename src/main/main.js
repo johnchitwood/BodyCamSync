@@ -20,6 +20,8 @@ const exhibits = require('./exhibits');
 const verify = require('./verify');
 const docs = require('./docs');
 const search = require('./search');
+const relink = require('./relink');
+const backup = require('./backup');
 
 let win = null;
 const DEBUG = !!process.env.BCS_DEBUG;
@@ -82,6 +84,8 @@ function fileItems(withRecents) {
       : [{ label: 'No recent cases', enabled: false }] }] : []),
     { type: 'separator' },
     { label: 'Search All Cases…', accelerator: 'CmdOrCtrl+Shift+F', click: () => send('menu:searchAll') },
+    { label: 'Back Up This Case’s Work…', click: () => send('menu:backup') },
+    { label: 'Restore Work from a Backup…', click: () => send('menu:restore') },
     { type: 'separator' }, IS_MAC ? { role: 'close' } : { role: 'quit', label: 'Exit', accelerator: 'Alt+F4' },
   ];
 }
@@ -147,6 +151,37 @@ ipcMain.handle('dialog:openFiles', async () => {
 
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch (_) { return false; } };
 
+let openId = null; // the case now on screen
+
+// Work still running for a case would hold its files open while they are being moved.
+async function stopJobs(id) {
+  if (id !== openId) return;
+  transcribe.cancel(); speakers.cancel(); jobs.cancelProxies(); jobs.cancelHash(); verify.cancel(); exhibits.cancel();
+  await new Promise((r) => setTimeout(r, 600));
+}
+
+// The same videos were reviewed before from another place: offer to bring that work here.
+// Returns the folder to open (it changes only when both paths lead to the same folder) and any declined case.
+async function offerEarlierWork(folder, files) {
+  const list = relink.describe(files || media.listVideos(folder));
+  const newId = files ? store.idForFiles(files) : store.idFor(folder);
+  const found = relink.findEarlierCase(newId, list);
+  if (!found) return { folder };
+  const old = found.project;
+  if (!files && !old.selection && relink.sameFolder(folder, old.folder)) return { folder: old.folder };
+  const r = await dialog.showMessageBox(win, {
+    type: 'question', title: 'Bring over your earlier work?', buttons: ['Bring it over', 'Start fresh'], defaultId: 0, cancelId: 1, noLink: true,
+    message: 'You have worked on these videos before.',
+    detail: `${found.matched} of ${found.total} videos in “${old.name}” match by file name and size. That case was at:\n${old.folder}\n\n`
+      + (found.folderGone ? 'Bring its transcripts, corrections, speaker names and sync adjustments to this location?' : 'That folder is still there. Copy its transcripts, corrections, speaker names and sync adjustments to this location? The earlier case keeps its own copy, and later changes to one will not appear in the other.')
+      + '\n\nYour video files are not changed.',
+  });
+  if (r.response !== 0) return { folder, notFrom: [found.id] };
+  await stopJobs(found.id);
+  relink.adopt(found.id, { newId, folder, selection: files, files: list });
+  return { folder };
+}
+
 // `target` is a folder path, a single file path, or a list of files/folders.
 ipcMain.handle('project:open', async (_e, target, opts = {}) => {
   try {
@@ -158,11 +193,70 @@ ipcMain.handle('project:open', async (_e, target, opts = {}) => {
       if (!files.length) throw new Error('No video files found in the selection.');
       folder = media.commonDir(files);
     }
-    const project = await analyzer.analyze(folder, { emit: (m) => send('analysis:progress', m), force: !!opts.force, files });
+    const from = opts.force ? { folder } : await offerEarlierWork(folder, files);
+    const project = await analyzer.analyze(from.folder, { emit: (m) => send('analysis:progress', m), force: !!opts.force, files, notFrom: from.notFrom });
+    openId = project.id;
     return { ok: true, project: analyzer.decorate(project) };
   } catch (err) {
     return { ok: false, error: String(err && err.message || err) };
   }
+});
+
+// Recent list, "Locate…": point a case whose folder is gone at the folder's new place. Returns what to open.
+ipcMain.handle('case:locate', async (_e, id) => {
+  try {
+    const old = /^[a-f0-9]{8,16}$/.test(String(id)) ? store.load(id) : null;
+    if (!old) throw new Error('That case could not be read.');
+    const r = await dialog.showOpenDialog(win, { title: `Where is “${old.name}” now?`, properties: ['openDirectory'] });
+    if (r.canceled) return { ok: true, target: null };
+    const picked = r.filePaths[0];
+    let files = relink.describe(media.listVideos(picked));
+    const m = relink.matchCount(old, files);
+    if (!m.matched) throw new Error(`None of the ${m.total} videos in this case are in that folder (matched by file name and size).`);
+    let folder = picked, selection = null;
+    if (old.selection) { // a hand-picked set stays a hand-picked set
+      const want = new Set(relink.caseFiles(old).map((f) => `${f.name}|${f.size}`));
+      files = files.filter((f) => want.has(`${f.name}|${f.size}`));
+      selection = files.map((f) => f.path).sort(); folder = media.commonDir(selection);
+    }
+    if (m.matched < m.total) {
+      const c = await dialog.showMessageBox(win, { type: 'warning', title: 'Some videos are missing', buttons: ['Use this folder', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
+        message: `Only ${m.matched} of ${m.total} videos in this case are in that folder.`, detail: 'Work on the missing videos stays stored but will not be shown until they are back.' });
+      if (c.response !== 0) return { ok: true, target: null };
+    }
+    const newId = selection ? store.idForFiles(selection) : store.idFor(folder);
+    if (newId !== id) { await stopJobs(id); relink.adopt(id, { newId, folder, selection, files }); }
+    return { ok: true, target: selection || folder };
+  } catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
+});
+
+ipcMain.handle('case:backup', async (_e, id) => {
+  try {
+    const p = store.load(id); if (!p) throw new Error('Open a case first.');
+    const day = new Date(), pad = (n) => String(n).padStart(2, '0');
+    const name = `${p.name} - BodyCamSync backup ${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}.json`.replace(/[<>:"/\\|?*]/g, '-');
+    const r = await dialog.showSaveDialog(win, { title: 'Back up this case’s work', defaultPath: path.join(app.getPath('documents'), name), filters: [{ name: 'BodyCamSync backup', extensions: ['json'] }] });
+    if (r.canceled || !r.filePath) return { ok: true, file: null };
+    backup.write(id, r.filePath, app.getVersion());
+    return { ok: true, file: r.filePath };
+  } catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
+});
+ipcMain.handle('case:restore', async (_e, id) => {
+  try {
+    const p = store.load(id); if (!p) throw new Error('Open the case first, then restore its backup.');
+    const r = await dialog.showOpenDialog(win, { title: 'Choose a backup of this case', properties: ['openFile'], filters: [{ name: 'BodyCamSync backup', extensions: ['json'] }] });
+    if (r.canceled) return { ok: true, restored: false };
+    const b = backup.read(r.filePaths[0]);
+    const m = backup.match(id, b);
+    if (!m.matched) throw new Error('None of the videos in that backup are in this case.');
+    const c = await dialog.showMessageBox(win, { type: 'warning', title: 'Restore this backup?', buttons: ['Restore', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
+      message: `Replace this case’s work with the backup from ${new Date(b.at).toLocaleString()}?`,
+      detail: `${m.matched} of ${m.total} videos in the backup are in this case. Transcripts, corrections, speaker names and sync adjustments are replaced. A copy of your current corrections and names is kept with the case.` });
+    if (c.response !== 0) return { ok: true, restored: false };
+    await stopJobs(id);
+    backup.restore(id, b);
+    return { ok: true, restored: true };
+  } catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
 });
 
 // Remove files the app made on this computer. Never touches originals, transcripts, speaker data or edits.
@@ -196,7 +290,7 @@ ipcMain.handle('hash:start', (_e, id) => {
 ipcMain.handle('hash:cancel', () => { jobs.cancelHash(); return true; });
 ipcMain.handle('transcript:status', () => transcribe.status());
 ipcMain.handle('transcript:get', (_e, id) => transcribe.getTranscripts(id));
-ipcMain.handle('transcript:start', (_e, id) => { transcribe.transcribeProject(id, (m) => send('transcript:progress', m)); return true; });
+ipcMain.handle('transcript:start', (_e, id, opts) => { transcribe.transcribeProject(id, (m) => send('transcript:progress', m), { redo: !!(opts && opts.redo) }); return true; });
 ipcMain.handle('transcript:cancel', () => { transcribe.cancel(); return true; });
 ipcMain.handle('transcript:downloadModel', () => { transcribe.downloadModels((m) => send('transcript:model', m)); return true; });
 ipcMain.handle('review:get', (_e, id) => review.load(id));

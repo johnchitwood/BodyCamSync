@@ -382,6 +382,7 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px;
 
 /* status in the title bar */
 .tb-status { display: inline-flex; align-items: center; gap: 8px; height: 26px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 2px; color: var(--text-2); font-size: 12px; }
+.warn-btn { color: var(--warn); border-color: var(--warn); }
 .tb-status[hidden] { display: none; }
 
 /* ---------- transcript: a pleading page ---------- */
@@ -450,6 +451,8 @@ mark { background: var(--hl); color: var(--text); border-radius: 1px; padding: 0
 .selbar[hidden] { display: none; }
 .selbar .btn { background: transparent; color: var(--accent-ink); border-color: rgba(246,247,245,.4); }
 .selbar .btn:hover { background: rgba(246,247,245,.14); }
+
+.tr-foot .row { flex-wrap: wrap; gap: 8px 14px; }
 .tr-foot { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line-2); }
 
 /* menus */

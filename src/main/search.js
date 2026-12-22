@@ -20,9 +20,11 @@ function linesOf(track, rv) {
   const ek = transcribe.editKey(track.groupId, track.track, track.lang);
   const stale = rv.base && rv.base[ek] && rv.base[ek] !== track.key; // edits belong to an older transcript
   const out = [];
-  track.segments.forEach((s, i) => {
-    const ed = stale ? null : rv.lines[`${ek}_${i}`];
-    if (!ed) { out.push({ local: s.s, text: s.text }); return; }
+  // Possible-noise lines (x0, x1…) are searched too, and marked.
+  const all = [...track.segments.map((s, i) => [s, `${ek}_${i}`]), ...(track.omitted || []).map((s, i) => [s, `${ek}_x${i}`])];
+  all.forEach(([s, key]) => {
+    const ed = stale ? null : rv.lines[key];
+    if (!ed) { out.push({ local: s.s, text: s.text, flag: !!s.reason }); return; }
     if (ed.parts) { for (const p of ed.parts) if (!p.deleted) out.push({ local: s.s + (s.e - s.s) * (p.t0 || 0), text: p.text, person: p.person }); return; }
     if (!ed.deleted) out.push({ local: s.s, text: ed.text != null ? ed.text : s.text, person: ed.person });
   });
@@ -42,7 +44,7 @@ function searchCase(id, q) {
   const names = new Map((rv.people || []).map((x) => [x.id, x.name]));
   const lines = [];
   const tr = transcribe.getTranscripts(id);
-  for (const t of tr.tracks) for (const l of linesOf(t, rv)) if (fold(l.text).includes(q)) lines.push({ kind: 'line', camId: t.groupId, local: l.local, t: start(t.groupId) + l.local, text: l.text, cam: label(t.groupId), who: names.get(l.person) || '' });
+  for (const t of tr.tracks) for (const l of linesOf(t, rv)) if (fold(l.text).includes(q)) lines.push({ kind: 'line', camId: t.groupId, local: l.local, t: start(t.groupId) + l.local, text: l.text, cam: label(t.groupId), who: names.get(l.person) || '', flag: !!l.flag });
   lines.sort((a, b) => a.t - b.t);
   const total = hits.length + lines.length;
   return { id, name: p.name, folder: p.folder, selection: p.selection || null, updatedAt: p.updatedAt || 0, reachable: fs.existsSync(p.folder), transcribed: tr.tracks.length, expected: p.groups.reduce((a, g) => a + (g.tracks || []).filter((t) => !t.silent).length, 0), total, hits: [...hits, ...lines].slice(0, PER_CASE) };

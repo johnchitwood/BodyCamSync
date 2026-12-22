@@ -33,6 +33,8 @@
   };
   const signed = (t) => (t >= 0 ? '+' : '−') + hms(Math.abs(t), true);
 
+  const signedMs = (s) => `${s > 0 ? '+' : '−'}${Math.abs(s * 1000).toFixed(1)} ms`;
+
   let toastTimer = 0, toastHide = 0;
   function hideToast() {
     const el = $('#toast'); clearTimeout(toastTimer);
@@ -97,6 +99,14 @@
       const bf = document.createElement('button');
       bf.className = 'btn small ghost'; bf.textContent = 'Open files…';
       bf.onclick = chooseFiles;
+      const miss = (S.project.skipped || []).length;
+      if (miss) {
+        const w = document.createElement('button');
+        w.className = 'btn small warn-btn'; w.id = 'tb-skipped'; w.textContent = `${miss} item${miss === 1 ? '' : 's'} not opened`;
+        w.title = 'Some items in this folder could not be opened. Click to see which.';
+        w.onclick = () => selectTab('files');
+        actions.append(w);
+      }
       actions.append(st, bf, b);
       updateStatus();
     } else title.textContent = '';
@@ -131,6 +141,17 @@
       b.innerHTML = `<span style="color:var(--text-3)">${I.folder(18)}</span><span class="r-main"><div class="r-name">${esc(r.name)}</div><div class="r-path" title="${esc(r.folder)}">${esc(shortPath(r.folder))}</div></span><span class="r-meta">${r.cameras} camera${r.cameras === 1 ? '' : 's'} · ${bytes(r.cacheBytes || 0)} on this computer</span>`;
       b.onclick = () => openFolder(r.selection || r.folder);
       row.append(b);
+      if (!r.exists) {
+        const loc = document.createElement('button');
+        loc.className = 'btn small'; loc.textContent = 'Locate…';
+        loc.title = 'The folder was moved, renamed, or is on a drive that is not connected. If it moved, show where it is now to keep your corrections and names.';
+        loc.onclick = async () => {
+          const x = await bcs.invoke('case:locate', r.id);
+          if (!x.ok) { toast(x.error, 9000); return; }
+          if (x.target) openFolder(x.target);
+        };
+        row.append(loc);
+      }
       if ((r.proxyBytes || 0) > 2e8) {
         const f = document.createElement('button');
         f.className = 'btn small'; f.textContent = `Free up ${bytes(r.proxyBytes)}`;
@@ -249,6 +270,17 @@
     if (f && f.length) openFolder(f);
   }
 
+  // File menu: back up or restore the work on the open case
+  async function caseFile(channel) {
+    if ($('#app').dataset.view !== 'workspace' || !S.project) { toast('Open the case first.'); return; }
+    const id = S.project.id;
+    await TX().flush();
+    const r = await bcs.invoke(channel, id);
+    if (!r.ok) { toast(r.error, 9000); return; }
+    if (r.file) toast('Backup saved. It holds transcripts, corrections, names and sync adjustments, but no video.', 7000);
+    if (r.restored) { S.engine.pause(); await openFolder(S.project.selection || S.project.folder); toast('Backup restored'); }
+  }
+
   function initWelcome() {
     $('#drop-icon').innerHTML = I.folderLarge(30);
     $('#assure-icon').innerHTML = I.shield(15);
@@ -267,6 +299,8 @@
     $('#search-all').onclick = () => window.BCS.searchAll.open();
     bcs.on('menu:open', chooseFolder);
     bcs.on('menu:openFiles', chooseFiles);
+    bcs.on('menu:backup', () => caseFile('case:backup'));
+    bcs.on('menu:restore', () => caseFile('case:restore'));
     bcs.on('menu:openRecent', (sel) => { if (sel) openFolder(sel); });
     loadRecents();
   }
@@ -287,6 +321,7 @@
 
   async function openFolder(folder, opts = {}) {
     if (S.compacting) { toast('Audio copies are being shrunk. Let it finish, or stop it first.', 5000); return; }
+    await TX().flush(); // save the last edit to the open case before leaving it
     $('#proc-name').textContent = Array.isArray(folder) ? `${folder.length} selected files` : folder.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ');
     $('#proc-error').hidden = true; $('#proc-back').hidden = true;
     $$('.step').forEach((el) => { el.classList.remove('active', 'done'); $('.step-detail', el).textContent = ''; });
@@ -385,6 +420,12 @@
     loadRecents();
     updateTags();
     S.engine.on('source', updateTags);
+    const notes = [];
+    const miss = project.skipped || [];
+    if (miss.length) notes.push(`${miss.length} item${miss.length === 1 ? ' was' : 's were'} not opened: ${miss.slice(0, 3).map((x) => x.name).join(', ')}${miss.length > 3 ? ', …' : ''}. See the Files tab.`);
+    const redo = (project.droppedNudges || []).map((d) => { const c = S.cams.find((x) => x.id === d.id); return c ? `${c.shortLabel} (${signedMs(d.seconds)})` : ''; }).filter(Boolean);
+    if (redo.length) notes.push(`The new sync placed these cameras differently, so their manual adjustment was removed: ${redo.join(', ')}.`);
+    if (notes.length) toast(notes.join(' '), 14000);
     TX().reset();
     CC().reset();
     NT().reset(); S.timeline.setNotes([]); S.timeline.setRange(null, null); S.timeline.setClock(null);
@@ -836,6 +877,14 @@
     else h += `<div class="row"><span class="hint">Reads every file once; can take a while on a network drive.</span><button class="btn small" id="hash-start" ${window.BCS.integrity.running() ? 'disabled' : ''}>Fingerprint originals</button></div>`;
     h += `</div>`;
     h += `<div class="section-label group-title">Re-check</div>${window.BCS.integrity.html(hs.running)}`;
+    const WHY = {
+      unreadable: 'Could not be read. The file may be damaged, incomplete, or still copying.',
+      format: 'This app does not open this video format.',
+      depth: 'Subfolder too deep to search. Open it separately if it holds video.',
+      folder: 'This folder could not be opened, so any video in it is missing here.',
+      missing: 'Not found at this location.',
+    };
+    if ((S.project.skipped || []).length) h += `<div class="section-label group-title">Not opened</div><div class="card"><p>These are not part of the view, the sync or the transcript.</p>${S.project.skipped.map((x) => `<div class="file" data-path="${esc(x.path)}"><div class="row" style="align-items:flex-start"><div class="f-name">${esc(x.name)}</div><button class="icon-btn" data-act="reveal" title="Show in folder" style="margin:-6px -6px 0 0">${I.reveal(14)}</button></div><div class="f-meta">${WHY[x.reason] || ''}${x.detail ? ' ' + esc(x.detail) : ''}</div></div>`).join('')}</div>`;
     for (const g of S.project.groups) {
       const cam = S.cams.find((c) => c.id === g.id);
       h += `<div class="section-label group-title" style="display:flex;align-items:center;gap:8px">${ctab(cam, true)}${esc(cam.shortLabel)}</div>`;
