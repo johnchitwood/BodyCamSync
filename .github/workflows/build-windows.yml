@@ -5,8 +5,23 @@ name: Build Windows app
 #   https://github.com/johnchitwood/BodyCamSync/releases/latest/download/BodyCamSync-Windows-x64.zip
 #   https://github.com/johnchitwood/BodyCamSync/releases/latest/download/BodyCamSync-Windows-x64-Setup.exe
 # Installed copies update themselves from the newest regular (not pre-release) release, using latest.yml.
+#
+# A run started by hand can instead build "BodyCamSync Test" (tick "test_version"): a separate app that installs beside
+# the regular one, keeps its own data, never updates itself, and is never published.
 on:
   workflow_dispatch:
+    inputs:
+      test_version:
+        description: Build the separate "BodyCamSync Test" app
+        type: boolean
+        default: false
+      platform:
+        description: Computer to build for (Mac is only built as the test version)
+        type: choice
+        # mac-from-linux: packs the Mac app on a Linux machine, for when GitHub has no Apple silicon ones free. The app
+        # can't be started there, and it uses the speech engine kept in resources/mac, which needs macOS 27.
+        options: [windows, mac, both, mac-from-linux]
+        default: windows
   push:
     tags: ['v*']
 
@@ -18,6 +33,7 @@ permissions:
 
 jobs:
   windows:
+    if: ${{ inputs.platform != 'mac' && inputs.platform != 'mac-from-linux' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -66,13 +82,33 @@ jobs:
           cmake --build whisper.cpp/build-vk --config Release --target whisper-cli -j 4
           Copy-Item whisper.cpp/build-vk/bin/Release/whisper-cli.exe resources/win/whisper-cli-gpu.exe
 
-      - name: Smoke test (ffmpeg, sync engine, speech engines, speaker detection)
+      - name: Smoke test (ffmpeg, sync engine, speech engines, speaker detection, people and objects)
+        env:
+          BCS_SMOKE_MODELS: 1   # also download the people-and-objects models and look through a short made-up video
         run: npm run smoke
 
+      - name: Test that saved work survives moves, long jobs and damage
+        run: npm test
+
       - name: Build installer and portable zip
+        if: ${{ !inputs.test_version }}
         run: npm run dist:win
 
+      - name: Build the separate test version
+        if: ${{ inputs.test_version }}
+        env:
+          TEST_NUMBER: ${{ github.run_number }}
+        run: npm run dist:win:test
+
       - uses: actions/upload-artifact@v4
+        if: ${{ inputs.test_version }}
+        with:
+          name: BodyCamSync-TEST-Setup
+          path: dist/BodyCamSync-TEST-Setup.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.test_version }}
         with:
           name: BodyCamSync-windows
           path: |
@@ -80,6 +116,99 @@ jobs:
             dist/*.zip
             dist/*.blockmap
             dist/latest.yml
+          if-no-files-found: error
+
+  # "BodyCamSync Test" for Apple silicon Macs. The packaged app itself is started here and taken through a small case.
+  mac:
+    if: ${{ inputs.test_version && (inputs.platform == 'mac' || inputs.platform == 'both') }}
+    runs-on: macos-26   # Apple silicon
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Built with everything linked in, for any Apple silicon Mac. Uses the graphics part of the chip through Metal.
+      - name: Build whisper.cpp (Metal)
+        run: |
+          git clone --depth 1 --branch "$WHISPER_CPP_TAG" https://github.com/ggml-org/whisper.cpp whisper.cpp
+          cmake -S whisper.cpp -B whisper.cpp/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16 -DGGML_OPENMP=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_SDL2=OFF
+          cmake --build whisper.cpp/build --target whisper-cli -j 4
+          cp whisper.cpp/build/bin/whisper-cli resources/mac/whisper-cli
+          otool -L resources/mac/whisper-cli
+          if otool -L resources/mac/whisper-cli | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib|/System)/'; then echo "whisper-cli needs a library that Macs don't have"; exit 1; fi
+
+      - name: Smoke test
+        env:
+          BCS_SMOKE_MODELS: 1
+        run: npm run smoke
+
+      - name: Test that saved work survives moves, long jobs and damage
+        run: npm test
+
+      - name: Build the test version
+        env:
+          TEST_NUMBER: ${{ github.run_number }}
+        run: npm run dist:mac:test
+
+      - name: Start the app from the disk image and take it through a small case
+        run: node scripts/check-mac-app.js
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: mac-check
+          path: mac-check/
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BodyCamSync-TEST-Mac
+          path: dist/BodyCamSync-TEST-Mac.dmg
+          if-no-files-found: error
+
+  # The same Mac app without starting it: only checks that every program inside is for Apple silicon and signed.
+  mac-from-linux:
+    if: ${{ inputs.test_version && inputs.platform == 'mac-from-linux' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Test that saved work survives moves, long jobs and damage
+        run: npm ci && npm test
+
+      - name: Install the Mac parts
+        env:
+          npm_config_platform: darwin
+          npm_config_arch: arm64
+        run: npm ci --os=darwin --cpu=arm64
+
+      - name: Get the signing tool
+        run: |
+          curl -fsSL -o /tmp/rcodesign.tgz "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  /tmp/rcodesign.tgz" | sha256sum -c
+          tar xzf /tmp/rcodesign.tgz -C /tmp --strip-components=1
+
+      - name: Build the test version
+        env:
+          TEST_NUMBER: ${{ github.run_number }}
+          RCODESIGN: /tmp/rcodesign
+        run: npm run dist:mac:test
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BodyCamSync-TEST-Mac-not-started
+          path: dist/BodyCamSync-TEST-Mac.zip
           if-no-files-found: error
 
   # Only for tag pushes: attach the build to a public GitHub Release so it has a permanent download link.

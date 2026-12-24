@@ -6,6 +6,7 @@
 // deleting lines -- is stored separately (review.json) with a history, and can be reverted line by line.
 (function () {
   const bcs = window.bcs;
+  const P = window.BCS.progress;
   const C = () => window.BCS.ctx;
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -16,7 +17,7 @@
 
   const TR = {
     status: null, spkStatus: null, data: { tracks: [] }, spk: {}, review: emptyReview(), stale: new Set(),
-    lines: [], vis: [], q: '', hideRepeats: true, off: new Set(), follow: true, showDeleted: false, peopleOpen: false,
+    lines: [], vis: [], q: '', hideRepeats: true, off: new Set(), follow: true, showDeleted: false, showFlagged: true, flagged: 0, leftOut: 0, peopleOpen: false,
     running: false, progress: {}, overall: 0, model: null, error: '',
     spkRun: { running: false, overall: 0, progress: {} }, spkModel: null, spkError: '',
     editing: null, _now: -1, lastScroll: 0, matchCount: 0, sel: new Set(), lastSelIdx: null, _batch: null,
@@ -24,6 +25,8 @@
 
   // ---------- helpers ----------
   const gkey = (gid, track) => `${gid}_${track}`;
+  // Corrections are kept apart for each language a microphone was transcribed in (English keeps the plain key).
+  const ekey = (t) => gkey(t.groupId, t.track) + (t.lang && t.lang !== 'en' ? '@' + t.lang : '');
   const lineT = (l) => l.cam.start + l.local;
   const markRe = (q) => new RegExp('(' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig');
   const newId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
@@ -51,7 +54,7 @@
   }
 
   const STOP = new Set('the a an and or of to in on is it that this was for with as at be you i we he she they are not but if so do did have has had your my me can will just um uh'.split(' '));
-  const toks = (t) => new Set(t.toLowerCase().replace(/[^a-z0-9' ]/g, ' ').split(/\s+/).filter((w) => w.length > 1 && !STOP.has(w)));
+  const toks = (t) => new Set(t.toLowerCase().replace(/[^\p{L}\p{M}\p{N}' ]/gu, ' ').split(/\s+/).filter((w) => w.length > 1 && !STOP.has(w)));
   function similar(a, b) {
     if (!a.size || !b.size) return false;
     let inter = 0; for (const x of a) if (b.has(x)) inter++;
@@ -74,12 +77,16 @@
   }
 
   // ---------- review persistence ----------
-  let saveTimer = 0;
+  let saveTimer = 0, pending = null;
   function persist() {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => { const S = C().S; if (S.project) bcs.invoke('review:save', S.project.id, TR.review); }, 300);
+    const S = C().S; if (!S.project) return;
+    const id = S.project.id, review = TR.review; // the case being edited, even if another one is opened meanwhile
+    pending = () => { pending = null; clearTimeout(saveTimer); return bcs.invoke('review:save', id, review); };
+    saveTimer = setTimeout(() => pending && pending(), 300);
   }
-  function stamp(key) { const gk = key.replace(/_\d+$/, ''); const t = TR.data.tracks.find((x) => gkey(x.groupId, x.track) === gk); if (t && t.key) TR.review.base[gk] = t.key; }
+  const flush = async () => { if (pending) await pending(); };
+  function stamp(key) { const gk = key.replace(/_x?\d+$/, ''); const t = TR.data.tracks.find((x) => ekey(x) === gk); if (t && t.key) TR.review.base[gk] = t.key; }
 
   // ---------- loading ----------
   function reset() {
@@ -99,9 +106,12 @@
     TR.spkStatus = await bcs.invoke('speakers:status');
     TR.spk = await bcs.invoke('speakers:get', S.project.id);
     TR.review = Object.assign(emptyReview(), await bcs.invoke('review:get', S.project.id));
+    const rec = TR.review.recovered; delete TR.review.recovered;
+    if (rec) C().toast(rec === 'copy' ? 'The saved corrections for this case were damaged. The most recent good copy was restored; check your last few edits.' : 'The saved corrections for this case were damaged and no good copy was found. The damaged file was kept.', 15000);
+    TR.leftOut = TR.data.tracks.reduce((a, t) => a + (t.leftOut || 0), 0);
     TR.running = !!TR.data.running || TR.running;
     TR.stale.clear();
-    for (const t of TR.data.tracks) { const gk = gkey(t.groupId, t.track); const b = TR.review.base[gk]; if (b && t.key && b !== t.key) TR.stale.add(gk); }
+    for (const t of TR.data.tracks) { const gk = ekey(t); const b = TR.review.base[gk]; if (b && t.key && b !== t.key) TR.stale.add(gk); }
     buildLines();
   }
 
@@ -114,12 +124,15 @@
       const tk = cam.group.tracks.find((t) => t.index === tr.track);
       const gk = gkey(tr.groupId, tr.track);
       const sp = TR.spk[gk];
-      const stale = TR.stale.has(gk);
-      tr.segments.forEach((s, idx) => {
-        const key = `${gk}_${idx}`;
+      const ek = ekey(tr);
+      const stale = TR.stale.has(ek);
+      // Lines that match a known noise pattern are numbered separately (x0, x1…) and shown marked, never dropped.
+      const all = [...tr.segments.map((s, idx) => [s, idx, `${ek}_${idx}`]), ...(tr.omitted || []).map((s, idx) => [s, idx, `${ek}_x${idx}`])];
+      all.forEach(([s, idx, key]) => {
+        const flag = s.reason || null;
         const ed = stale ? null : (TR.review.lines[key] || null);
         const cluster = clusterFor(sp, s.s, s.e);
-        const base = { key, seg: idx, camId: cam.id, track: tr.track, mic: tk ? tk.friendly : '', cam, gk, cluster, conf: s.conf, machine: s.text, ed };
+        const base = { key, seg: idx, camId: cam.id, track: tr.track, mic: tk ? tk.friendly : '', cam, gk, lang: tr.lang || 'en', cluster, conf: s.conf, machine: s.text, ed, flag: ed ? null : flag };
         if (ed && ed.parts) {
           ed.parts.forEach((p, pi) => {
             if (p.deleted && !TR.showDeleted) return;
@@ -138,6 +151,7 @@
     for (const l of lines) { l.person = resolvePerson(l); l.alts = []; l.toks = toks(l.text); }
     lines.sort((a, b) => lineT(a) - lineT(b));
     TR.allLines = lines; // every line, before repeats are folded (used to match voices across cameras)
+    if (window.BCS.findings) setTimeout(() => window.BCS.findings.linesChanged(), 0); // suggested key moments follow edits
 
     // fold the same utterance heard on several microphones into one line (best-heard version shown)
     const groups = [];
@@ -156,20 +170,25 @@
     const kept = [];
     for (const g of groups) {
       let rep = g[0];
-      for (const x of g) if (x.conf * x.text.length > rep.conf * rep.text.length * 1.15) rep = x;
+      for (const x of g) if (rep.flag && !x.flag) rep = x; else if (!!x.flag === !!rep.flag && x.conf * x.text.length > rep.conf * rep.text.length * 1.15) rep = x;
       rep.alts = g.filter((x) => x !== rep);
       kept.push(rep);
     }
     kept.sort((a, b) => lineT(a) - lineT(b));
-    kept.forEach((l, k) => { l.n = k + 1; }); // running line numbers, like a pleading page
-    TR.lines = kept;
+    // Running line numbers, like a pleading page. Deleted lines have none, so showing them never changes a cite.
+    // Possible-noise lines keep their number while hidden, for the same reason.
+    let num = 0;
+    kept.forEach((l) => { l.n = l.deleted ? null : ++num; });
+    TR.flagged = kept.filter((l) => l.flag).length;
+    TR.flaggedHidden = TR.showFlagged ? 0 : TR.flagged;
+    TR.lines = TR.showFlagged ? kept : kept.filter((l) => !l.flag);
     if (window.BCS.captions) setTimeout(() => window.BCS.captions.update(), 0); // on-screen captions follow edits
   }
 
   // ---------- one line ----------
   const LINES_PER_PAGE = 25;
-  const pageOf = (l) => Math.ceil(l.n / LINES_PER_PAGE);
-  const lineOnPage = (l) => ((l.n - 1) % LINES_PER_PAGE) + 1;
+  const pageOf = (l) => (l.n == null ? null : Math.ceil(l.n / LINES_PER_PAGE));
+  const lineOnPage = (l) => (l.n == null ? null : ((l.n - 1) % LINES_PER_PAGE) + 1);
 
   function lineHtml(l, i) {
     const editing = TR.editing === l.key + (l.part != null ? '#' + l.part : '');
@@ -193,9 +212,9 @@
     const chip = (chipLabel || Object.keys(TR.spk).length)
       ? `<button class="spk-chip ${p ? '' : 'none'} ${p && p.auto ? 'auto' : ''}" style="--sp:${p ? p.color : '#6b737e'}" data-act="speaker" title="${p && p.auto ? 'Detected voice, not named yet. Click to name or change' : 'Change speaker'}"><i></i>${esc(chipLabel)}<svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m2 3.8 3 3 3-3"/></svg></button>` : '';
     const alts = l.alts.length ? `<span class="alts" title="Also picked up by: ${esc(l.alts.map((a) => a.cam.shortLabel + (a.mic ? ' (' + a.mic + ')' : '')).join(', '))}">+${l.alts.length}</span>` : '';
-    const tag = l.deleted ? '<span class="edtag del">Deleted</span>' : l.edited ? `<span class="edtag" title="Machine text: ${esc(l.machine)}">Edited</span>` : '';
+    const tag = l.deleted ? '<span class="edtag del">Deleted</span>' : l.edited ? `<span class="edtag" title="Machine text: ${esc(l.machine)}">Edited</span>` : l.flag ? `<span class="edtag" title="${l.flag === 'repeat' ? 'The same line several times in a row. It may really have been repeated, or the software may have repeated it over noise.' : 'A phrase the software sometimes makes up over noise. It may also have been said.'} Listen before relying on it.">Check audio</span>` : '';
     return `<div class="tl ${l.deleted ? 'deleted' : ''} ${editing ? 'editing' : ''} ${TR.sel.has(editKeyOf(l)) ? 'sel' : ''}" data-i="${i}">
-      <span class="tl-num" title="Page ${pageOf(l)}, line ${lineOnPage(l)}">${l.n}</span>
+      <span class="tl-num" title="${l.n == null ? 'Deleted' : `Page ${pageOf(l)}, line ${lineOnPage(l)}`}">${l.n == null ? '' : l.n}</span>
       <button class="tl-time mono" title="Jump here">${C().hms(Math.max(0, lineT(l)))}</button>
       <div class="tl-meta">${chip}<span class="cam">${C().ctab(l.cam, true)}${esc(l.cam.shortLabel)}${l.mic ? ` <em>${esc(l.mic)}</em>` : ''}</span>${tag}${alts}${editing ? '' : '<button class="pen" data-act="edit" title="Edit this line">✎</button>'}</div>
       ${body}</div>`;
@@ -213,8 +232,9 @@
     TR.vis = vis; TR.matchCount = vis.length;
     if (!TR.lines.length) { box.innerHTML = ''; S.timeline && S.timeline.setMarks([]); return; }
     let lastPage = 0;
-    box.innerHTML = vis.length ? vis.map((l, i) => { const pg = pageOf(l); const mark = pg !== lastPage ? `<div class="tl-page">Page ${pg}</div>` : ''; lastPage = pg; return mark + lineHtml(l, i); }).join('') : `<div class="hint" style="padding:18px 2px 18px 58px">No matches.</div>`;
+    box.innerHTML = vis.length ? vis.map((l, i) => { const pg = pageOf(l) || lastPage; const mark = pg !== lastPage ? `<div class="tl-page">Page ${pg}</div>` : ''; lastPage = pg; return mark + lineHtml(l, i); }).join('') : `<div class="hint" style="padding:18px 2px 18px 58px">No matches.</div>`;
     const cnt = $('#tr-count'); if (cnt) cnt.textContent = TR.q ? `${vis.length} match${vis.length === 1 ? '' : 'es'}` : `${vis.length} lines`;
+    if (cnt && TR.flaggedHidden) cnt.textContent += ` · ${TR.flaggedHidden} possible-noise line${TR.flaggedHidden === 1 ? '' : 's'} hidden`;
     S.timeline && S.timeline.setMarks(TR.q ? vis.map(lineT) : []);
     TR._now = -2; markNow(true);
     const ta = $('.tl-edit', box); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); autosize(ta); }
@@ -345,6 +365,7 @@
         if (!TR.review.people.some((p) => p.id === sn.person.id)) TR.review.people.splice(Math.min(sn.at, TR.review.people.length), 0, sn.person);
         for (const [gk, c] of sn.clusters) if (TR.review.clusters[gk]) TR.review.clusters[gk][c] = sn.person.id;
         for (const [key, ed] of sn.lines) TR.review.lines[key] = ed;
+        for (const key of sn.faces || []) if (TR.review.faces.yes[key]) TR.review.faces.yes[key] = sn.person.id;
       } else if (x.kind === 'voice') TR.review.clusters[x.gk] = JSON.parse(x.prevClusters);
       else if (x.prev === null) delete TR.review.lines[x.key];
       else TR.review.lines[x.key] = x.prev;
@@ -360,6 +381,7 @@
     const used = new Set();
     for (const m of Object.values(TR.review.clusters)) for (const v of Object.values(m)) if (v) used.add(v);
     for (const ed of Object.values(TR.review.lines)) { if (ed.person) used.add(ed.person); (ed.parts || []).forEach((p) => { if (p.person) used.add(p.person); }); }
+    for (const v of Object.values((TR.review.faces || {}).yes || {})) used.add(v); // named from a face in the Find tab
     TR.review.people = TR.review.people.filter((p) => used.has(p.id) || !(createdIds.includes(p.id) || /^Unnamed person \d+$/.test(p.name)));
   }
 
@@ -371,7 +393,7 @@
     const bar = $('#tr-selbar'); if (!bar) return;
     const n = selectedLines().length;
     bar.hidden = n === 0;
-    const c = $('#tr-selcount', bar); if (c) c.textContent = `${n} line${n === 1 ? '' : 's'} selected`;
+    const c = $('#tr-selcount', bar); if (c) c.textContent = `${n} selected`;
   }
   function toggleSel(l, i) { const k = editKeyOf(l); if (TR.sel.has(k)) TR.sel.delete(k); else TR.sel.add(k); TR.lastSelIdx = i; refreshSel(); }
   function rangeSel(i) {
@@ -484,10 +506,10 @@
     const ev = new Map(), example = new Map(), heard = new Set();
     for (let i = 0; i < L.length; i++) {
       const a = L[i];
-      if (a.cluster == null || a.cluster < 0 || a.deleted) continue;
+      if (a.cluster == null || a.cluster < 0 || a.deleted || a.flag) continue;
       for (let j = i + 1; j < L.length && lineT(L[j]) - lineT(a) < 6; j++) {
         const b = L[j];
-        if (b.gk === a.gk || b.cluster == null || b.cluster < 0 || b.deleted) continue;
+        if (b.gk === a.gk || b.cluster == null || b.cluster < 0 || b.deleted || b.flag) continue;
         if (!similar(a.toks, b.toks)) continue;
         const k = [key(a), key(b)].sort().join('|');
         ev.set(k, (ev.get(k) || 0) + 1);
@@ -631,6 +653,12 @@
     if (!p) { p = { id: newId(), name, color: PALETTE[TR.review.people.length % PALETTE.length] }; TR.review.people.push(p); }
     setCluster(gk, c, p.id);
   }
+  // The person with this name, added to the case if new. Used by the Find tab, which shares these people.
+  function personNamed(name) {
+    let p = TR.review.people.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    if (!p) { p = { id: newId(), name, color: PALETTE[TR.review.people.length % PALETTE.length] }; TR.review.people.push(p); persist(); }
+    return p;
+  }
   function mergePeople(fromId, intoId) {
     const from = personById(fromId), into = personById(intoId); if (!from || !into || fromId === intoId) return;
     const snap = { person: JSON.parse(JSON.stringify(from)), at: TR.review.people.findIndex((p) => p.id === fromId), clusters: [], lines: [] };
@@ -639,6 +667,8 @@
       if (ed.person === fromId || (ed.parts && ed.parts.some((p) => p.person === fromId))) snap.lines.push([key, JSON.parse(JSON.stringify(ed))]);
       if (ed.person === fromId) ed.person = intoId; if (ed.parts) ed.parts.forEach((p) => { if (p.person === fromId) p.person = intoId; });
     }
+    const F = TR.review.faces;
+    if (F) { snap.faces = Object.keys(F.yes).filter((k) => F.yes[k] === fromId); for (const k of snap.faces) F.yes[k] = intoId; }
     TR.review.people = TR.review.people.filter((p) => p.id !== fromId);
     const entry = { at: Date.now(), kind: 'merge', key: '', t: 0, cam: '', from: from.name, to: into.name, snap, batch: TR._batch || undefined };
     TR.review.log.push(entry);
@@ -649,6 +679,7 @@
     const p = personById(id); if (!p) return;
     for (const gk of Object.keys(TR.review.clusters)) for (const c of Object.keys(TR.review.clusters[gk])) if (TR.review.clusters[gk][c] === id) delete TR.review.clusters[gk][c];
     for (const ed of Object.values(TR.review.lines)) { if (ed.person === id) delete ed.person; if (ed.parts) ed.parts.forEach((q) => { if (q.person === id) delete q.person; }); }
+    const F = TR.review.faces; if (F) for (const k of Object.keys(F.yes)) if (F.yes[k] === id) delete F.yes[k];
     TR.review.people = TR.review.people.filter((x) => x.id !== id);
     persist(); afterChange();
   }
@@ -675,13 +706,13 @@
     } else if (!st.model) {
       const m = TR.model;
       h = `<div class="card"><h4>Download the speech model</h4><p class="hint">One-time download (about ${st.modelSizeMB} MB). After that, transcription works offline and nothing leaves this computer.</p>
-        ${m && m.state === 'downloading' ? `<div class="progress"><div style="width:${Math.round(m.pct * 100)}%"></div></div><div class="hint" style="margin-top:8px">${Math.round(m.pct * 100)}%</div>` : `<button class="btn small primary" id="tr-dl">Download model</button>`}
+        ${m && m.state === 'downloading' ? `${P.html('model')}` : `<button class="btn small primary" id="tr-dl">Download model</button>`}
         ${m && m.state === 'error' ? `<p class="hint" style="color:var(--bad);margin-top:8px">${esc(m.error)}</p>` : ''}</div>`;
     } else if (TR.running) {
       const S = C().S;
       const names = Object.values(TR.progress).filter((p) => p.state === 'running').map((p) => { const c = S.cams.find((x) => x.id === p.groupId); return c ? c.shortLabel : ''; }).join(', ');
-      h = `<div class="card"><h4>Transcribing…</h4><div class="progress"><div style="width:${Math.round(TR.overall * 100)}%"></div></div>
-        <div class="row" style="margin-top:10px"><span class="hint">${Math.round(TR.overall * 100)}% · ${esc(names || 'starting')}${(() => { const d = Object.values(TR.progress).filter((p) => p.state === 'running' && p.device).map((p) => p.device)[0]; return d ? ' · on the ' + esc(d.starting ? d.name : d.gpu ? 'graphics card' : 'processor') : ''; })()}</span><button class="btn small" id="tr-cancel">Stop</button></div>
+      h = `<div class="card"><h4>Transcribing…</h4>${P.html('transcript')}
+        <div class="row" style="margin-top:10px"><span class="hint">${esc(names || 'starting')}${(() => { const d = Object.values(TR.progress).filter((p) => p.state === 'running' && p.device).map((p) => p.device)[0]; return d ? ' · on the ' + esc(d.starting ? d.name : d.gpu ? 'graphics card' : 'processor') : ''; })()}</span><button class="btn small" id="tr-cancel">Stop</button></div>
         <p class="hint" style="margin:8px 0 0">You can keep watching. Finished cameras appear below as they complete.</p></div>`;
     } else if (have < expected) {
       const mins = TR.data.audioMinutes || 0;
@@ -694,20 +725,22 @@
     if (!TR.running && have >= expected && expected > 0 && spkHave < expected) {
       const ss = TR.spkStatus || {};
       if (TR.spkRun.running) {
-        h += `<div class="card"><h4>Identifying speakers…</h4><div class="progress"><div style="width:${Math.round(TR.spkRun.overall * 100)}%"></div></div>
-          <div class="row" style="margin-top:10px"><span class="hint">${Math.round(TR.spkRun.overall * 100)}%</span><button class="btn small" id="spk-cancel">Stop</button></div></div>`;
+        h += `<div class="card"><h4>Identifying speakers…</h4>${P.html('speakers')}
+          <div class="row" style="margin-top:10px"><span class="hint">You can keep watching.</span><button class="btn small" id="spk-cancel">Stop</button></div></div>`;
       } else if (TR.spkModel && TR.spkModel.state === 'downloading') {
-        h += `<div class="card"><h4>Downloading speaker models…</h4><div class="progress"><div style="width:${Math.round(TR.spkModel.pct * 100)}%"></div></div></div>`;
+        h += `<div class="card"><h4>Downloading speaker models…</h4>${P.html('spkModel')}</div>`;
       } else {
         h += `<div class="card"><h4>Identify who is speaking</h4><p class="hint">Detects the different voices on each camera so lines can be labeled by speaker. ${ss.ready ? '' : 'One-time download of two small models (about 70 MB). '}Runs locally. You can name the voices and correct any line afterwards.</p>
           <button class="btn small primary" id="spk-go">${ss.ready ? 'Identify speakers' : 'Download and identify'}</button>${TR.spkError ? `<p class="hint" style="color:var(--bad);margin:8px 0 0">${esc(TR.spkError)}</p>` : ''}</div>`;
       }
     }
+    if (!TR.running && have && TR.leftOut) h += `<div class="card"><h4>Some lines were left out</h4><p class="hint">An earlier version of this app left up to ${TR.leftOut} line${TR.leftOut === 1 ? '' : 's'} out of this transcript because they looked like noise: short phrases such as “thank you”, and the same line repeated in a row. Transcribe those recordings again to see them, marked “Check audio”. Your corrections carry over when the other lines come out the same; if they don’t, the corrections stay saved but are hidden.</p><button class="btn small primary" id="tr-redo">Transcribe again</button></div>`;
     if (TR.stale.size) h += `<div class="card"><h4>Edits not applied</h4><p class="hint">The transcript for ${TR.stale.size} source${TR.stale.size === 1 ? '' : 's'} was regenerated after you edited it, so those edits can’t be matched to the new lines and are hidden. They are still saved.</p></div>`;
     el.innerHTML = h;
     const bind = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
-    bind('#tr-dl', () => { TR.model = { state: 'downloading', pct: 0 }; bcs.invoke('transcript:downloadModel'); fillStatus(); });
-    bind('#tr-go', () => { TR.error = ''; TR.running = true; TR.progress = {}; TR.overall = 0; bcs.invoke('transcript:start', C().S.project.id); fillStatus(); });
+    bind('#tr-dl', () => { TR.model = { state: 'downloading', pct: 0 }; P.start('model'); bcs.invoke('transcript:downloadModel'); fillStatus(); });
+    bind('#tr-go', () => { TR.error = ''; TR.running = true; TR.progress = {}; TR.overall = 0; P.start('transcript'); bcs.invoke('transcript:start', C().S.project.id); fillStatus(); });
+    bind('#tr-redo', async () => { await flush(); TR.error = ''; TR.running = true; TR.progress = {}; TR.overall = 0; P.start('transcript'); bcs.invoke('transcript:start', C().S.project.id, { redo: true }); fillStatus(); });
     bind('#tr-cancel', () => bcs.invoke('transcript:cancel'));
     bind('#spk-go', startSpeakers);
     bind('#spk-cancel', () => bcs.invoke('speakers:cancel'));
@@ -715,9 +748,10 @@
 
   function startSpeakers() {
     TR.spkError = '';
-    const run = () => { TR.spkRun = { running: true, overall: 0, progress: {} }; bcs.invoke('speakers:start', C().S.project.id); fillStatus(); };
+    const run = () => { TR.spkRun = { running: true, overall: 0, progress: {} }; P.start('speakers'); bcs.invoke('speakers:start', C().S.project.id); fillStatus(); };
     if (TR.spkStatus && TR.spkStatus.ready) return run();
     TR.spkModel = { state: 'downloading', pct: 0 };
+    P.start('spkModel');
     bcs.invoke('speakers:downloadModels');
     TR._afterSpkModel = run;
     fillStatus();
@@ -736,18 +770,92 @@
     out.push('Speaker labels come from automatic voice detection and the reviewer’s naming; they are not verified identifications.');
     if (TR.review.people.length) out.push('People named by the reviewer: ' + TR.review.people.map((p) => p.name).join('; '));
     out.push(`Lines edited by the reviewer: ${edited.filter((l) => l.edited).length}; deleted: ${edited.filter((l) => l.deleted).length}. Original machine text for each is listed at the end.`);
+    const flagged = TR.lines.filter((l) => l.flag).length;
+    if (flagged) out.push(`Lines marked CHECK AUDIO: ${flagged}. They match patterns the software sometimes makes up over noise (stock phrases, or one line repeated in a row). They may also have been said.`);
+    if (TR.flaggedHidden) out.push(`NOT INCLUDED: ${TR.flaggedHidden} line(s) that may be noise were hidden when this was exported.`);
+    if (TR.leftOut) out.push(`NOT INCLUDED: an earlier version of the app left out up to ${TR.leftOut} line(s) that looked like noise. Transcribe again to see them.`);
+    if ((S.project.skipped || []).length) out.push(`NOT INCLUDED: items in the case folder that could not be opened: ${S.project.skipped.map((x) => x.name).join('; ')}`);
     out.push('');
     for (const l of TR.lines) {
       if (l.deleted) continue;
       const also = l.alts.length ? `  [also heard on: ${l.alts.map((a) => a.cam.shortLabel).join(', ')}]` : '';
       const who = l.person ? displayName(l.person) + (l.person.auto ? ' (unnamed voice)' : '') : (Object.keys(TR.spk).length ? 'Unassigned' : '');
-      out.push(`${pageOf(l)}:${String(lineOnPage(l)).padStart(2)}  [${hms(Math.max(0, lineT(l)))}] ${who ? who + ' — ' : ''}Camera ${l.cam.letter}, ${l.cam.shortLabel}${l.mic ? ' (' + l.mic + ')' : ''} @ file ${hms(l.local)}: ${l.text}${l.edited ? '  (edited)' : ''}${also}`);
+      out.push(`${pageOf(l)}:${String(lineOnPage(l)).padStart(2)}  [${hms(Math.max(0, lineT(l)))}] ${who ? who + ' — ' : ''}Camera ${l.cam.letter}, ${l.cam.shortLabel}${l.mic ? ' (' + l.mic + ')' : ''} @ file ${hms(l.local)}: ${l.text}${l.edited ? '  (edited)' : ''}${l.flag ? '  (CHECK AUDIO)' : ''}${also}`);
     }
     if (edited.length) {
       out.push(''); out.push('--- REVIEWER EDITS: ORIGINAL MACHINE TEXT ---');
-      for (const l of edited) out.push(`${pageOf(l)}:${String(lineOnPage(l)).padStart(2)}  [${hms(Math.max(0, lineT(l)))}] Camera ${l.cam.letter}: ${l.machine}${l.deleted ? '  → DELETED' : l.split ? '  → SPLIT' : ''}`);
+      for (const l of edited) out.push(`${l.n == null ? '--' : `${pageOf(l)}:${String(lineOnPage(l)).padStart(2)}`}  [${hms(Math.max(0, lineT(l)))}] Camera ${l.cam.letter}: ${l.machine}${l.deleted ? '  → DELETED' : l.split ? '  → SPLIT' : ''}`);
     }
     return out.join('\n') + '\n';
+  }
+
+  // ---------- Word ----------
+  const citeOf = (a, b) => (a === b ? `${pageOf(a)}:${lineOnPage(a)}` : pageOf(a) === pageOf(b) ? `${pageOf(a)}:${lineOnPage(a)}–${lineOnPage(b)}` : `${pageOf(a)}:${lineOnPage(a)}–${pageOf(b)}:${lineOnPage(b)}`);
+  // `picked`: the selected lines, or null for the whole transcript.
+  function wordModel(picked) {
+    const S = C().S, hms = C().hms, NT = window.BCS.notes, clock = !!NT.N.clock;
+    const lines = (picked || TR.lines).filter((l) => l.n != null);
+    const full = !picked;
+    const who = (l) => (l.person ? displayName(l.person) + (l.person.auto ? ' (unconfirmed)' : '') : '');
+    const cols = [{ label: 'Line', w: 7 }, { label: 'Elapsed', w: 10 }, ...(clock ? [{ label: 'Time of day', w: 13 }] : []), { label: 'Cam', w: 6 }, { label: 'Speaker', w: 18 }, { label: 'Words', w: clock ? 46 : 59 }];
+    const row = (l) => [String(lineOnPage(l)), hms(Math.max(0, lineT(l))), ...(clock ? [NT.clockText(lineT(l))] : []), l.cam.letter, who(l), l.text + (l.edited ? ' *' : '') + (l.flag ? ' [check audio]' : '')];
+    // full transcript: one block per page of 25 lines; excerpt: one block per unbroken run of lines
+    const runs = [];
+    for (const l of lines) { const r = runs[runs.length - 1], p = r && r[r.length - 1]; if (p && (full ? pageOf(p) === pageOf(l) : p.n + 1 === l.n)) r.push(l); else runs.push([l]); }
+    const edited = lines.filter((l) => l.edited);
+    const langs = [...new Set(lines.map((l) => l.lang).filter((x) => x && x !== 'en'))];
+    const blocks = [
+      { h: `${full ? 'Transcript' : 'Transcript excerpts'}: ${S.project.name}` },
+      { p: 'Machine-generated transcript. Verify every passage against the recording before relying on it.', bold: true },
+      { p: `Cites are page:line of the BodyCamSync transcript, ${LINES_PER_PAGE} lines to a page, as it stood on ${new Date().toLocaleString()} with repeated lines ${TR.hideRepeats ? 'combined' : 'shown separately'}. A long line can take more than one printed row. Later corrections can change the numbering${full ? '' : ', so save the full transcript at the same time'}.`, small: true },
+      { p: 'Elapsed time runs from the start of the earliest camera and is good to about a second. Speaker names were assigned by the reviewer. “Speaker N (unconfirmed)” is a voice grouped by the computer, not an identification.', small: true },
+      ...(clock ? [{ p: NT.clockBasis(), small: true }] : []),
+      ...(langs.length ? [{ p: `Some words are in ${langs.map(langName).join(', ')}, as recognized by the computer. They are not translated.`, small: true }] : []),
+      ...(lines.some((l) => l.flag) ? [{ p: 'Lines marked [check audio] match patterns the software sometimes makes up over noise. They may also have been said.', small: true }] : []),
+      ...(TR.leftOut ? [{ p: `Not included: an earlier version of the app left out up to ${TR.leftOut} line(s) that looked like noise. Transcribe again to see them.`, small: true }] : []),
+      ...(TR.flaggedHidden ? [{ p: `Not included: ${TR.flaggedHidden} line(s) of possible noise that were hidden when this was saved. They keep their line numbers, so the numbering skips them.`, small: true }] : []),
+      NT.camerasBlock(),
+    ];
+    runs.forEach((r, i) => {
+      if (full) blocks.push({ pageBreak: true });
+      blocks.push({ sub: full ? `Page ${pageOf(r[0])}` : citeOf(r[0], r[r.length - 1]) }, { table: { cols: full ? cols : cols.map((c, k) => (k ? c : { ...c, label: 'Cite', w: 9 })), rows: r.map((l) => (full ? row(l) : [citeOf(l, l), ...row(l).slice(1)])), size: full ? 18 : 20 } });
+    });
+    if (edited.length) {
+      if (full) blocks.push({ pageBreak: true });
+      blocks.push({ sub: '* Lines corrected by the reviewer: original machine text' }, { table: { cols: [{ label: 'Cite', w: 10 }, { label: 'Machine text', w: 90 }], rows: edited.map((l) => [citeOf(l, l), l.machine]), size: 18 } });
+    }
+    // the printed sheets don't match the transcript's own page numbers, so they aren't numbered
+    return { title: full ? 'Transcript' : 'Transcript excerpts', footer: `${S.project.name}: machine-generated transcript`, numberPages: false, blocks };
+  }
+  function exportWord(picked) {
+    if (picked && !picked.some((l) => l.n != null)) { C().toast('Select at least one line that isn’t deleted.'); return null; }
+    return window.BCS.notes.saveDoc(`${picked ? 'Transcript excerpts' : 'Transcript'} - ${C().S.project.name}.docx`, wordModel(picked));
+  }
+
+  // ---------- languages ----------
+  // What the speech model can write down. It has no Hmong, Karen or Oromo.
+  const LANGS = { en: 'English', auto: 'Detect automatically', es: 'Spanish', so: 'Somali', am: 'Amharic', ar: 'Arabic', yue: 'Cantonese', zh: 'Mandarin Chinese', fr: 'French', de: 'German', ht: 'Haitian Creole', hi: 'Hindi', km: 'Khmer', ko: 'Korean', lo: 'Lao', my: 'Burmese', ne: 'Nepali', fa: 'Persian or Dari', ps: 'Pashto', pl: 'Polish', pt: 'Portuguese', ru: 'Russian', sw: 'Swahili', tl: 'Tagalog', th: 'Thai', uk: 'Ukrainian', ur: 'Urdu', vi: 'Vietnamese' };
+  const langName = (c) => (c === 'auto' ? 'a language detected automatically' : LANGS[c] || c);
+  function langRows() {
+    const S = C().S, langs = window.BCS.notes.N.langs || {};
+    return S.cams.flatMap((c) => c.group.tracks.filter((t) => !t.silent).map((t) => ({ gk: gkey(c.id, t.index), cam: c, tk: t, lang: langs[gkey(c.id, t.index)] || 'en' })));
+  }
+  function fillLangs() {
+    const box = $('#tr-langs'); if (!box) return;
+    const rows = langRows(); if (!rows.length || !window.BCS.notes.N.ready) { box.innerHTML = ''; return; }
+    const names = [...new Set(rows.map((r) => LANGS[r.lang] || r.lang))].join(', ');
+    const opts = (v) => Object.entries(LANGS).map(([k, n]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${n}</option>`).join('');
+    const heard = (r) => { const t = (TR.data.tracks || []).find((x) => gkey(x.groupId, x.track) === r.gk); return r.lang === 'auto' && t && t.heard ? ` <em>heard as ${esc(LANGS[t.heard] || t.heard)}</em>` : ''; };
+    box.innerHTML = `<button class="people-bar" id="lg-btn"><span>Language</span><span class="hint">${esc(names)}</span><span class="chev ${TR.langOpen ? 'open' : ''}">›</span></button>${TR.langOpen ? `<div class="people">
+      <p class="hint" style="margin-top:0">Choose the language spoken on each microphone, then transcribe it. Each language keeps its own transcript and corrections, so you can switch back. Words are written in the language spoken and are not translated. Automatic picks one language for the whole recording.</p>
+      <p class="hint">Hmong, Karen and Oromo are not supported. Have a qualified interpreter check anything you plan to rely on.</p>
+      ${rows.map((r) => `<div class="lg-row"><span>${C().ctab(r.cam, true)} ${esc(r.cam.shortLabel)}<em> ${esc(r.tk.friendly)}</em>${heard(r)}</span><select data-gk="${r.gk}" ${TR.running ? 'disabled' : ''}>${opts(r.lang)}</select></div>`).join('')}</div>` : ''}`;
+    $('#lg-btn').onclick = () => { TR.langOpen = !TR.langOpen; fillLangs(); };
+    $$('select[data-gk]', box).forEach((s) => { s.onchange = async () => {
+      TR.editing = null; TR.sel.clear();
+      await window.BCS.notes.setLangs({ ...(window.BCS.notes.N.langs || {}), [s.dataset.gk]: s.value });
+      await load(); C().renderPanel();
+    }; });
   }
 
   // ---------- history ----------
@@ -755,7 +863,7 @@
     const log = TR.review.log.filter((e) => e.kind !== 'person').slice(-60).reverse();
     if (!log.length) return '<div class="hint">No edits yet.</div>';
     const when = (t) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-    const label = { text: 'Edited text', speaker: 'Changed speaker', voice: 'Named a voice', delete: 'Deleted line', restore: 'Restored line', split: 'Split line', unsplit: 'Rejoined line', revert: 'Reverted to machine text', merge: 'Merged people' };
+    const label = { text: 'Edited text', speaker: 'Changed speaker', voice: 'Named a voice', delete: 'Deleted line', restore: 'Restored line', split: 'Split line', unsplit: 'Rejoined line', revert: 'Reverted to machine text', merge: 'Merged people', face: 'Reviewed a face' };
     return log.map((e) => `<div class="hl"><div class="hl-top"><b>${label[e.kind] || e.kind}</b><span>${when(e.at)}</span></div>${e.t ? `<div class="hint">${C().hms(e.t)} · ${esc(e.cam)}</div>` : ''}${e.from || e.to ? `<div class="hl-diff">${e.from ? `<s>${esc(e.from).slice(0, 140)}</s>` : ''}${e.to ? `<span>${esc(e.to).slice(0, 140)}</span>` : ''}</div>` : ''}</div>`).join('');
   }
 
@@ -763,8 +871,9 @@
   function panel(p) {
     const S = C().S;
     S.tr = TR;
-    p.innerHTML = `<div class="tr-head"><div class="section-label">Transcript</div><div class="tr-tools"><label class="follow"><button class="toggle ${TR.follow ? 'on' : ''}" id="tr-follow" aria-label="Follow playback"></button><span>Follow</span></label><button class="btn small ghost" id="tr-undo" title="Undo the last edit (${window.BCS_KEYS.mod}Z)">Undo</button><button class="btn small ghost" id="tr-export" ${TR.lines.length ? '' : 'disabled'}>Export…</button></div></div>
+    p.innerHTML = `<div class="tr-head"><div class="section-label">Transcript</div><div class="tr-tools"><label class="follow"><button class="toggle ${TR.follow ? 'on' : ''}" id="tr-follow" aria-label="Follow playback"></button><span>Follow</span></label><button class="btn small ghost" id="tr-undo" title="Undo the last edit (${window.BCS_KEYS.mod}Z)">Undo</button><button class="btn small ghost" id="tr-export" ${TR.lines.length ? '' : 'disabled'}>Text…</button><button class="btn small ghost" id="tr-word" title="Save the whole transcript as a Word document" ${TR.lines.length ? '' : 'disabled'}>Word…</button></div></div>
       <div id="tr-status"></div>
+      <div id="tr-langs" class="tr-langs"></div>
       <div class="tr-controls" ${TR.lines.length ? '' : 'hidden'}>
         <input id="tr-q" class="search" type="search" placeholder="Search words or speakers" value="${esc(TR.q)}" spellcheck="false">
         <div class="tr-chips">${S.cams.filter((c) => (TR.data.tracks || []).some((t) => t.groupId === c.id)).map((c) => `<button class="chipbtn ${TR.off.has(c.id) ? '' : 'on'}" data-cam="${c.id}" style="--cam:${c.color}">${C().ctab(c, true)}${esc(c.shortLabel)}</button>`).join('')}</div>
@@ -773,11 +882,13 @@
         <div id="tr-people" class="people" hidden></div>
       </div>
       <div id="tr-list" class="tr-list"></div>
-      <div id="tr-selbar" class="selbar" hidden><span id="tr-selcount"></span><span class="grow"></span><button class="btn small" id="sel-assign">Assign speaker…</button><button class="btn small ghost" id="sel-delete">Delete</button><button class="btn small ghost" id="sel-clear">Clear</button></div>
-      ${TR.lines.length ? `<div class="tr-foot"><div class="row"><label class="follow"><button class="toggle ${TR.showDeleted ? 'on' : ''}" id="tr-deleted" aria-label="Show deleted lines"></button><span>Show deleted lines</span></label><button class="linkbtn" id="tr-hist">Edit history</button></div>
+      <div id="tr-selbar" class="selbar" hidden><span id="tr-selcount"></span><span class="grow"></span><button class="btn small" id="sel-word" title="Save the selected lines, with page and line cites">Word…</button><button class="btn small" id="sel-assign">Speaker…</button><button class="btn small ghost" id="sel-delete">Delete</button><button class="btn small ghost" id="sel-clear">Clear</button></div>
+      ${TR.lines.length || TR.flagged ? `<div class="tr-foot"><div class="row"><label class="follow"><button class="toggle ${TR.showDeleted ? 'on' : ''}" id="tr-deleted" aria-label="Show deleted lines"></button><span>Show deleted lines</span></label>${TR.flagged ? `<label class="follow"><button class="toggle ${TR.showFlagged ? 'on' : ''}" id="tr-flagged" aria-label="Show possible noise"></button><span>Show possible noise (${TR.flagged})</span></label>` : ''}<button class="linkbtn" id="tr-hist">Edit history</button></div>
         <div id="tr-history" class="history" hidden></div>
-        <div class="hint" style="margin-top:10px">Machine-generated and imperfect, especially in noise. Faded words are low-confidence. Double-click any line to correct it. ${window.BCS_KEYS.mod === '⌘' ? '⌘' : 'Ctrl'}-click or Shift-click lines to select several, then reassign them together. Your corrections are kept separately and the original text is never overwritten. Always check against the audio.</div></div>` : ''}`;
-    fillStatus(); fillList(); fillPeople(); refreshSel();
+        <div class="hint" style="margin-top:10px">Machine-generated and imperfect, especially in noise. Faded words are low-confidence. Double-click any line to correct it. ${window.BCS_KEYS.mod === '⌘' ? '⌘' : 'Ctrl'}-click or Shift-click lines to select several, then reassign them together or save them to Word with cites. Your corrections are kept separately and the original text is never overwritten. Always check against the audio.</div></div>` : ''}`;
+    fillStatus(); fillLangs(); fillList(); fillPeople(); refreshSel();
+    $('#tr-word').onclick = () => exportWord(null);
+    $('#sel-word').onclick = () => exportWord(selectedLines());
     $('#sel-assign').onclick = (e) => openMenu(null, e.currentTarget, true);
     $('#sel-delete').onclick = bulkDelete;
     $('#sel-clear').onclick = clearSel;
@@ -789,6 +900,7 @@
     $('#tr-rep').onclick = () => { TR.hideRepeats = !TR.hideRepeats; $('#tr-rep').classList.toggle('on', TR.hideRepeats); buildLines(); fillList(); };
     const pb = $('#tr-people-btn'); if (pb) pb.onclick = () => { TR.peopleOpen = !TR.peopleOpen; $('.chev', pb).classList.toggle('open', TR.peopleOpen); fillPeople(); };
     const dl = $('#tr-deleted'); if (dl) dl.onclick = () => { TR.showDeleted = !TR.showDeleted; dl.classList.toggle('on', TR.showDeleted); buildLines(); fillList(); };
+    const fl = $('#tr-flagged'); if (fl) fl.onclick = () => { TR.showFlagged = !TR.showFlagged; fl.classList.toggle('on', TR.showFlagged); buildLines(); fillList(); };
     const hb = $('#tr-hist'); if (hb) hb.onclick = () => { const h = $('#tr-history'); h.hidden = !h.hidden; if (!h.hidden) h.innerHTML = historyHtml(); };
 
     const list = $('#tr-list');
@@ -838,11 +950,11 @@
   bcs.on('transcript:progress', async (m) => {
     const S = C().S; if (!S.project) return;
     if (m.groupId != null) TR.progress[`${m.groupId}_${m.track}`] = m;
-    if (m.overall != null) TR.overall = m.overall;
+    if (m.overall != null) { TR.overall = m.overall; P.update('transcript', m.overall, 1, { skip: !!m.cached }); }
     if (m.state === 'error') { TR.error = m.error; TR.running = false; C().toast('Transcription stopped: ' + m.error, 8000); }
     if (m.state === 'done') { await load(); if (S.tab === 'transcript' && !TR.editing) C().renderPanel(); }
     if (m.state === 'finished' || m.state === 'cancelled') {
-      TR.running = false; await load();
+      TR.running = false; await load(); TR.running = false; // an earlier load may still have been reporting "running"
       if (S.tab === 'transcript') C().renderPanel();
       const expected = TR.data.expected || 0;
       if (m.state === 'finished' && expected && (TR.data.tracks || []).length >= expected && Object.keys(TR.spk).length < expected && !TR.error) startSpeakers();
@@ -850,11 +962,11 @@
     }
     if (S.tab === 'transcript') fillStatus();
   });
-  bcs.on('transcript:model', async (m) => { TR.model = m; if (m.state === 'ready') TR.status = await bcs.invoke('transcript:status'); if (C().S.tab === 'transcript') fillStatus(); });
+  bcs.on('transcript:model', async (m) => { TR.model = m; if (m.pct != null) P.update('model', m.pct, 1); if (m.state === 'ready') TR.status = await bcs.invoke('transcript:status'); if (C().S.tab === 'transcript') fillStatus(); });
 
   bcs.on('speakers:progress', async (m) => {
     const S = C().S; if (!S.project) return;
-    if (m.overall != null) TR.spkRun.overall = m.overall;
+    if (m.overall != null) { TR.spkRun.overall = m.overall; P.update('speakers', m.overall, 1, { skip: !!m.cached }); }
     if (m.state === 'error') { TR.spkError = m.error; TR.spkRun.running = false; C().toast('Speaker detection stopped: ' + m.error, 8000); }
     if (m.state === 'done') { TR.spk = await bcs.invoke('speakers:get', S.project.id); buildLines(); if (S.tab === 'transcript' && !TR.editing) { fillList(); fillPeople(); } }
     if (m.state === 'finished' || m.state === 'cancelled') { TR.spkRun.running = false; await load(); if (S.tab === 'transcript') C().renderPanel(); return; }
@@ -862,6 +974,7 @@
   });
   bcs.on('speakers:model', async (m) => {
     TR.spkModel = m;
+    if (m.pct != null) P.update('spkModel', m.pct, 1);
     if (m.state === 'ready') { TR.spkStatus = await bcs.invoke('speakers:status'); const f = TR._afterSpkModel; TR._afterSpkModel = null; if (f) f(); }
     if (m.state === 'error') TR.spkError = m.error;
     if (C().S.tab === 'transcript') fillStatus();
@@ -878,5 +991,5 @@
   });
 
   window.BCS = window.BCS || {};
-  window.BCS.transcript = { reset, load, panel, markNow, TR, buildLines, exportText, mergePeople, undoLast };
+  window.BCS.transcript = { reset, load, flush, panel, markNow, TR, buildLines, exportText, exportWord, wordModel, fillLangs, mergePeople, undoLast, persist, personNamed };
 })();

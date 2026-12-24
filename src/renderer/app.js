@@ -1,9 +1,12 @@
 'use strict';
 (function () {
-  const { Engine, Timeline, icons: I, fmtTime, FRAME } = window.BCS;
+  const { Engine, Timeline, icons: I, fmtTime, FRAME, progress: P } = window.BCS;
   const bcs = window.bcs;
   const TX = () => window.BCS.transcript;
   const CC = () => window.BCS.captions;
+  const NT = () => window.BCS.notes;
+  const RP = () => window.BCS.report;
+  const VZ = () => window.BCS.vision;
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -31,6 +34,8 @@
     return ms ? base + '.' + String(Math.floor((t % 1) * 1000)).padStart(3, '0') : base;
   };
   const signed = (t) => (t >= 0 ? '+' : '−') + hms(Math.abs(t), true);
+
+  const signedMs = (s) => `${s > 0 ? '+' : '−'}${Math.abs(s * 1000).toFixed(1)} ms`;
 
   let toastTimer = 0, toastHide = 0;
   function hideToast() {
@@ -96,25 +101,41 @@
       const bf = document.createElement('button');
       bf.className = 'btn small ghost'; bf.textContent = 'Open files…';
       bf.onclick = chooseFiles;
+      const miss = (S.project.skipped || []).length;
+      if (miss) {
+        const w = document.createElement('button');
+        w.className = 'btn small warn-btn'; w.id = 'tb-skipped'; w.textContent = `${miss} item${miss === 1 ? '' : 's'} not opened`;
+        w.title = 'Some items in this folder could not be opened. Click to see which.';
+        w.onclick = () => selectTab('files');
+        actions.append(w);
+      }
       actions.append(st, bf, b);
       updateStatus();
     } else title.textContent = '';
   }
 
+  // Local copies being made now, measured in seconds of footage so long and short recordings count fairly.
+  // Copies that already existed, and ones that failed or were cancelled, are not part of the job.
+  const proxyJobs = () => S.cams.map((c) => ({ c, st: S.proxy[`${c.id}_${c.angle}`] })).filter(({ st }) => st && ['queued', 'running', 'done'].includes(st.state));
+  const proxiesBusy = () => proxyJobs().some(({ st }) => st.state !== 'done');
+  function measureProxies() {
+    const jobs = proxyJobs();
+    const sec = (c) => c.file.duration || 1;
+    P.update('proxy', jobs.reduce((a, { c, st }) => a + sec(c) * (st.state === 'done' ? 1 : st.pct || 0), 0), jobs.reduce((a, { c }) => a + sec(c), 0));
+  }
+
   // Quiet progress readout while local copies are being prepared in the background.
   function updateStatus() {
     const el = $('#tb-status'); if (!el) return;
-    const list = S.cams.map((c) => (c.file.proxyUrl ? { state: 'done', pct: 1 } : S.proxy[`${c.id}_${c.angle}`])).filter(Boolean);
-    const busy = list.some((p) => p.state === 'running' || p.state === 'queued');
-    if (!busy) { el.hidden = true; return; }
-    const pct = Math.round((list.reduce((a, p) => a + (p.state === 'done' ? 1 : p.pct || 0), 0) / S.cams.length) * 100);
+    if (!proxiesBusy()) { el.hidden = true; el.innerHTML = ''; return; }
     el.hidden = false;
-    el.innerHTML = `<span class="spin"></span>Preparing local copies · ${pct}%`;
+    if (!el.firstChild) el.innerHTML = '<span class="spin"></span><span data-prog="proxy">Preparing local copies · <span class="prog-pct"></span> · <span class="tb-elapsed"><span class="prog-elapsed"></span> elapsed · </span><span class="prog-left"></span></span>';
+    P.refresh('proxy');
     el.title = 'Smaller copies are being made on this computer so seeking is instant. Your originals are not changed.';
   }
 
   function updateTags() {
-    for (const c of S.cams) { const t = c.tile && $('.t-tag', c.tile); if (t) t.textContent = c.usingProxy ? 'Local copy' : ''; if (t) t.hidden = !c.usingProxy; }
+    for (const c of S.cams) { const t = c.tile && $('.t-tag', c.tile); if (t) t.textContent = c.usingProxy ? 'Local copy' : ''; if (t) t.hidden = !c.usingProxy; const q = c.tile && $('.t-filtered', c.tile); if (q) q.hidden = !c.filtered; }
   }
 
   // ---------- welcome ----------
@@ -130,6 +151,17 @@
       b.innerHTML = `<span style="color:var(--text-3)">${I.folder(18)}</span><span class="r-main"><div class="r-name">${esc(r.name)}</div><div class="r-path" title="${esc(r.folder)}">${esc(shortPath(r.folder))}</div></span><span class="r-meta">${r.cameras} camera${r.cameras === 1 ? '' : 's'} · ${bytes(r.cacheBytes || 0)} on this computer</span>`;
       b.onclick = () => openFolder(r.selection || r.folder);
       row.append(b);
+      if (!r.exists) {
+        const loc = document.createElement('button');
+        loc.className = 'btn small'; loc.textContent = 'Locate…';
+        loc.title = 'The folder was moved, renamed, or is on a drive that is not connected. If it moved, show where it is now to keep your corrections and names.';
+        loc.onclick = async () => {
+          const x = await bcs.invoke('case:locate', r.id);
+          if (!x.ok) { toast(x.error, 9000); return; }
+          if (x.target) openFolder(x.target);
+        };
+        row.append(loc);
+      }
       if ((r.proxyBytes || 0) > 2e8) {
         const f = document.createElement('button');
         f.className = 'btn small'; f.textContent = `Free up ${bytes(r.proxyBytes)}`;
@@ -171,8 +203,8 @@
     if (S.compacting) {
       const c = S.compact || { overall: 0, label: '' };
       panel.innerHTML = `<div class="card free"><h4>Shrinking audio copies…</h4>
-        <div class="progress"><div id="cmp-bar" style="width:${Math.round(c.overall * 100)}%"></div></div>
-        <div class="row" style="margin-top:10px"><span class="hint" id="cmp-label">${Math.round(c.overall * 100)}% ${c.label ? '· ' + esc(c.label) : ''}</span><button class="btn small" id="cmp-cancel">Stop</button></div>
+        ${P.html('compact')}
+        <div class="row" style="margin-top:10px"><span class="hint" id="cmp-label">${esc(c.label || '')}</span><button class="btn small" id="cmp-cancel">Stop</button></div>
         <p class="hint" style="margin:8px 0 0">The original videos are read once. Each audio copy is checked before the larger one is removed. You can stop at any time; nothing is lost.</p></div>`;
       $('#cmp-cancel').onclick = () => bcs.invoke('compact:cancel');
       return;
@@ -213,7 +245,7 @@
       let freedNow = 0;
       for (const r of chosen) { const s = S.freeSel[r.id]; const p = parts(r); if (p.proxies || p.audio) { await bcs.invoke('cache:clear', r.id, { proxies: !!p.proxies, audio: !!p.audio }); freedNow += p.proxies + p.audio; } }
       S.freedNow = freedNow;
-      if (shrinkIds.length) { S.compacting = true; S.compact = { overall: 0, label: '' }; renderFreePanel(); bcs.invoke('compact:start', shrinkIds); return; }
+      if (shrinkIds.length) { S.compacting = true; S.compact = { overall: 0, label: '' }; P.start('compact'); renderFreePanel(); bcs.invoke('compact:start', shrinkIds); return; }
       S.freeOpen = false; S.freeSel = null;
       toast(`Freed about ${bytes(freedNow)}`);
       loadRecents();
@@ -224,8 +256,8 @@
   bcs.on('compact:progress', (m) => {
     S.compact = Object.assign(S.compact || {}, { overall: m.overall != null ? m.overall : (S.compact || {}).overall || 0, label: m.label != null ? m.label : (S.compact || {}).label });
     if (m.state === 'running') {
-      const bar = $('#cmp-bar'); if (bar) bar.style.width = Math.round(S.compact.overall * 100) + '%';
-      const lb = $('#cmp-label'); if (lb) lb.textContent = `${Math.round(S.compact.overall * 100)}%${S.compact.label ? ' · ' + S.compact.label : ''}`;
+      P.update('compact', S.compact.overall, 1);
+      const lb = $('#cmp-label'); if (lb) lb.textContent = S.compact.label || '';
       return;
     }
     // finished, stopped, or failed
@@ -248,6 +280,17 @@
     if (f && f.length) openFolder(f);
   }
 
+  // File menu: back up or restore the work on the open case
+  async function caseFile(channel) {
+    if ($('#app').dataset.view !== 'workspace' || !S.project) { toast('Open the case first.'); return; }
+    const id = S.project.id;
+    await TX().flush(); await RP().flush();
+    const r = await bcs.invoke(channel, id);
+    if (!r.ok) { toast(r.error, 9000); return; }
+    if (r.file) toast('Backup saved. It holds transcripts, corrections, names, notes, report marks, analysis and sync adjustments, but no video.', 7000);
+    if (r.restored) { S.engine.pause(); await openFolder(S.project.selection || S.project.folder); toast('Backup restored'); }
+  }
+
   function initWelcome() {
     $('#drop-icon').innerHTML = I.folderLarge(30);
     $('#assure-icon').innerHTML = I.shield(15);
@@ -263,37 +306,56 @@
       const paths = Array.from((e.dataTransfer && e.dataTransfer.files) || []).map((f) => bcs.pathForFile(f)).filter(Boolean);
       if (paths.length) openFolder(paths.length === 1 ? paths[0] : paths);
     });
+    $('#search-all').onclick = () => window.BCS.searchAll.open();
     bcs.on('menu:open', chooseFolder);
+    bcs.on('cases:copied', () => { if ($('#app').dataset.view === 'welcome') loadRecents(); });
+    if (bcs.test) { document.title = 'BodyCamSync Test'; $('.wordmark').textContent = 'BodyCamSync Test'; $('#tb-test').hidden = false; }
     bcs.on('menu:openFiles', chooseFiles);
+    bcs.on('menu:backup', () => caseFile('case:backup'));
+    bcs.on('menu:restore', () => caseFile('case:restore'));
     bcs.on('menu:openRecent', (sel) => { if (sel) openFolder(sel); });
     loadRecents();
   }
 
   // ---------- processing ----------
   const STEP_ORDER = ['scan', 'audio', 'sync'];
-  function setStep(phase, label, pct, detail) {
+  // How long each step took is remembered on this computer, so the next folder's estimate starts from real speeds.
+  const loadRates = () => { try { return JSON.parse(localStorage.getItem('bcs.stepRates')) || {}; } catch (_) { return {}; } };
+  const saveRates = (r) => { try { localStorage.setItem('bcs.stepRates', JSON.stringify(r)); } catch (_) { /* ignore */ } };
+
+  function setStep(m) {
+    const { phase } = m;
     const idx = STEP_ORDER.indexOf(phase);
+    const meter = S.analysis;
+    meter.update(m);
+    const detail = [phase === 'audio' || phase === 'sync' ? `${Math.floor(m.part * 100)}%` : '', m.detail].filter(Boolean).join(' · ');
+    const took = (step) => (meter.took[step] >= 1 ? `Done in ${P.clock(meter.took[step])}` : 'Done');
     $$('.step').forEach((el) => {
       const i = STEP_ORDER.indexOf(el.dataset.step);
       el.classList.toggle('active', i === idx);
       el.classList.toggle('done', i < idx || phase === 'done');
       if (i === idx) $('.step-detail', el).textContent = detail || '';
-      else if (i < idx || phase === 'done') $('.step-detail', el).textContent = 'Done';
+      else if (i < idx || phase === 'done') $('.step-detail', el).textContent = took(el.dataset.step);
     });
-    $('#proc-bar').style.width = Math.round((pct || 0) * 100) + '%';
+    P.refresh('analysis');
   }
 
   async function openFolder(folder, opts = {}) {
     if (S.compacting) { toast('Audio copies are being shrunk. Let it finish, or stop it first.', 5000); return; }
+    await TX().flush(); // save the last edit to the open case before leaving it
     $('#proc-name').textContent = Array.isArray(folder) ? `${folder.length} selected files` : folder.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ');
     $('#proc-error').hidden = true; $('#proc-back').hidden = true;
     $$('.step').forEach((el) => { el.classList.remove('active', 'done'); $('.step-detail', el).textContent = ''; });
-    $('#proc-bar').style.width = '0%';
+    S.analysis = P.start('analysis', new P.AnalysisMeter({ rates: loadRates(), onLearn: saveRates }));
+    $('#proc-progress').hidden = false;
+    P.refresh('analysis');
     setView('processing');
-    const off = bcs.on('analysis:progress', (m) => setStep(m.phase, m.label, m.pct, m.detail));
+    const off = bcs.on('analysis:progress', setStep);
     const r = await bcs.invoke('project:open', folder, opts);
     off();
+    P.stop('analysis');
     if (!r.ok) {
+      $('#proc-progress').hidden = true;
       $('#proc-error').hidden = false; $('#proc-error').textContent = r.error;
       $('#proc-back').hidden = false; $('#proc-back').onclick = () => { setView('welcome'); loadRecents(); };
       return;
@@ -347,7 +409,7 @@
 
   const savePrefs = debounce(() => {
     if (!S.project) return;
-    const prefs = { visible: {}, angle: {}, track: {}, mode: S.mode, active: S.engine.activeId, proxies: S.useProxies, autoProxies: S.autoProxies, captions: S.captions, capSpeakers: S.capSpeakers, capSize: S.capSize };
+    const prefs = { visible: {}, angle: {}, track: {}, mode: S.mode, active: S.engine.activeId, proxies: S.useProxies, autoProxies: S.autoProxies, captions: S.captions, capSpeakers: S.capSpeakers, capSize: S.capSize, vision: S.vision };
     for (const c of S.cams) { prefs.visible[c.id] = c.visible !== false; prefs.angle[c.id] = c.angle; if (c.track) prefs.track[c.id] = c.track.index; }
     S.project.prefs = prefs;
     bcs.invoke('project:setPrefs', S.project.id, prefs);
@@ -364,6 +426,7 @@
     S.captions = ['off', 'active', 'all'].includes(prefs.captions) ? prefs.captions : 'off';
     S.capSpeakers = prefs.capSpeakers !== false;
     S.capSize = ['s', 'm', 'l'].includes(prefs.capSize) ? prefs.capSize : 'm';
+    S.vision = ['off', 'selected', 'faces', 'all'].includes(prefs.vision) ? prefs.vision : 'selected'; // boxes on the video
     S.proxy = {};
     S.engine.useProxies = S.useProxies;
     S.engine.load(S.cams);
@@ -379,17 +442,30 @@
     layoutStage();
     selectTab(S.tab);
     updateTransport();
+    window.BCS.findings.open();
     S.engine.seek(0);
     loadRecents();
     updateTags();
     S.engine.on('source', updateTags);
+    const notes = [];
+    const miss = project.skipped || [];
+    if (miss.length) notes.push(`${miss.length} item${miss.length === 1 ? ' was' : 's were'} not opened: ${miss.slice(0, 3).map((x) => x.name).join(', ')}${miss.length > 3 ? ', …' : ''}. See the Files tab.`);
+    const redo = (project.droppedNudges || []).map((d) => { const c = S.cams.find((x) => x.id === d.id); return c ? `${c.shortLabel} (${signedMs(d.seconds)})` : ''; }).filter(Boolean);
+    if (redo.length) notes.push(`The new sync placed these cameras differently, so their manual adjustment was removed: ${redo.join(', ')}.`);
+    if (notes.length) toast(notes.join(' '), 14000);
     TX().reset();
     CC().reset();
-    TX().load().then(() => { if (S.tab === 'transcript' || S.tab === 'playback') renderPanel(); CC().refresh(); updateTransport(); });
+    NT().reset(); S.timeline.setNotes([]); S.timeline.setRange(null, null); S.timeline.setClock(null);
+    NT().load();
+    RP().reset();
+    RP().load().then(() => { if (S.tab === 'report') renderPanel(); });
+    VZ().reset();
+    TX().load().then(() => { VZ().load(); if (['transcript', 'report', 'playback'].includes(S.tab)) renderPanel(); CC().refresh(); updateTransport(); });
     if (!S._trWired) { S._trWired = true; S.engine.on('time', throttle(() => TX().markNow(false), 250)); }
     // Make local copies in the background (they make seeking instant), and measure seek speed meanwhile.
     if (S.autoProxies) setTimeout(() => { if (S.project === project) maybeAutoProxies(); }, 2500);
     setTimeout(autoBenchmark, 1800);
+    warnSkippedAudio(project);
   }
 
   // ---- stage -----------------------------------------------------------
@@ -406,7 +482,7 @@
       empty.innerHTML = `<b>No footage at this moment</b><span class="mono t-empty"></span>`;
       view.append(empty);
       const cap = document.createElement('div'); cap.className = 'tile-cap';
-      cap.innerHTML = `<span class="cap-l">${ctab(c)}<span class="t-label">${esc(c.shortLabel)}</span><span class="tag t-tag" hidden title="This picture is a smaller copy kept on this computer. The original file is unchanged."></span></span><span class="cap-r"><span class="mono t-time"></span><span class="spk">${I.speaker(13)}</span></span>`;
+      cap.innerHTML = `<span class="cap-l">${ctab(c)}<span class="t-label">${esc(c.shortLabel)}</span><span class="tag t-tag" hidden title="This picture is a smaller copy kept on this computer. The original file is unchanged."></span><span class="tag t-filtered" hidden title="You are hearing a filtered listening copy, not the original sound. Change it in the Analysis tab, Listening.">Filtered sound</span></span><span class="cap-r"><span class="mono t-time"></span><span class="spk">${I.speaker(13)}</span></span>`;
       t.append(view, cap);
       t.addEventListener('click', () => selectCam(c.id));
       t.addEventListener('dblclick', () => { selectCam(c.id); setMode(S.mode === 'grid' ? 'focus' : 'grid'); });
@@ -511,7 +587,9 @@
     const T = S.engine.T;
     const tc = hms(T, true);
     if (tc !== lastText) { $('#timecode').textContent = tc; lastText = tc; }
-    $('#timecode-sub').textContent = 'of ' + hms(S.engine.duration);
+    const tod = NT().clockText(T);
+    $('#timecode-sub').textContent = (tod ? tod + '  ·  ' : '') + 'of ' + hms(S.engine.duration);
+    NT().onTime();
     for (const c of S.cams) {
       if (!c.visible || !c.tile) continue;
       const l = T - c.start;
@@ -531,11 +609,15 @@
     $('#vol').oninput = (e) => { S.engine.setVolume(parseFloat(e.target.value)); updateTransport(); };
     $$('#mode-seg button').forEach((b) => { b.onclick = () => setMode(b.dataset.mode); });
     $('#btn-cc').onclick = toggleCaptions;
+    $('#btn-mark').innerHTML = I.bookmark(16);
+    $('#btn-mark').onclick = () => NT().key('m');
     S.engine.on('time', onTime);
     S.engine.on('time', throttle(() => CC().update(), 90));
+    S.engine.on('time', () => VZ().draw());
     S.engine.on('state', updateTransport);
     S.engine.on('active', () => { layoutStage(); renderPanel(); CC().update(); });
-    S.engine.on('coverage', () => { onTime(); CC().update(); });
+    S.engine.on('coverage', () => { onTime(); CC().update(); VZ().draw(true); });
+    window.addEventListener('resize', () => VZ().draw(true));
 
     document.addEventListener('keydown', (e) => {
       if ($('#app').dataset.view !== 'workspace') return;
@@ -555,6 +637,7 @@
       else if (k === 'Home') S.engine.seek(0, { precise: true });
       else if (k === 'g' || k === 'G') setMode(S.mode === 'grid' ? 'focus' : 'grid');
       else if (!meta && (k === 'c' || k === 'C')) toggleCaptions();
+      else if (!meta && !e.altKey && /^[mio]$/i.test(k)) { e.preventDefault(); NT().key(k.toLowerCase()); }
       else if (k === 'Tab') { e.preventDefault(); const vis = S.cams.filter((c) => c.visible); const i = vis.findIndex((c) => c.id === S.engine.activeId); selectCam(vis[(i + (e.shiftKey ? -1 : 1) + vis.length) % vis.length].id); }
       else if (!meta && /^[1-9]$/.test(k)) { const c = S.cams[parseInt(k, 10) - 1]; if (c) selectCam(c.id); }
     });
@@ -563,15 +646,18 @@
   // ---------- side panel ----------
   function selectTab(t) {
     S.tab = t;
+    $('.workspace').dataset.tab = t; // the Report tab needs a wider panel
     $$('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
+    VZ().marks();
     renderPanel();
   }
 
   const renderPanel = throttle(() => {
     const p = $('#panel');
     if (!S.project) return;
+    if (S.tab === 'analysis') { window.BCS.findings.render(p); return; }
     const scroll = p.scrollTop;
-    ({ cameras: panelCameras, transcript: (el) => TX().panel(el), sync: panelSync, playback: panelPlayback, files: panelFiles }[S.tab])(p);
+    ({ cameras: panelCameras, transcript: (el) => TX().panel(el), report: (el) => RP().panel(el), notes: (el) => NT().panel(el), find: (el) => VZ().panel(el), sync: panelSync, playback: panelPlayback, files: panelFiles }[S.tab])(p);
     p.scrollTop = scroll;
   }, 120);
 
@@ -606,7 +692,9 @@
       <span class="kbd">J  L</span><span>Ten seconds back / forward</span>
       <span class="kbd">1 – 9</span><span>Switch camera and sound</span>
       <span class="kbd">Tab</span><span>Next camera</span>
-      <span class="kbd">G</span><span>Grid or single view</span></div>`;
+      <span class="kbd">G</span><span>Grid or single view</span>
+      <span class="kbd">M</span><span>Bookmark this moment</span>
+      <span class="kbd">I  O</span><span>Clip start / end</span></div>`;
     p.innerHTML = h;
     $$('.cam-row', p).forEach((row) => {
       const id = row.dataset.id;
@@ -739,6 +827,7 @@
       h += `<div class="row"><span style="display:flex;align-items:center;gap:8px">${ctab(c, true)}${esc(c.shortLabel)}</span><span class="mono" style="color:var(--text-3)">${done ? 'Ready' : st && st.state === 'running' ? Math.round(st.pct * 100) + '%' : st && st.state === 'queued' ? 'Waiting' : st && st.state === 'error' ? 'Failed' : '—'}</span></div>`;
       if (st && st.state === 'running') h += `<div class="progress"><div style="width:${Math.round(st.pct * 100)}%"></div></div>`;
     }
+    if (proxiesBusy()) h += `<div class="prog-total"><div class="hint">All copies</div>${P.html('proxy')}</div>`;
     h += `<div class="row" style="margin-top:12px">`;
     const allBuilt = built === S.cams.length;
     h += running ? `<button class="btn small" id="proxy-cancel">Cancel</button>` : allBuilt ? '<span class="hint">All cameras have local copies.</span>' : `<button class="btn small primary" id="proxy-build">${built ? 'Build missing copies' : 'Build local copies'}</button>`;
@@ -760,6 +849,18 @@
   // they would take a big share of the disk. (A 20-camera case needs tens of gigabytes.)
   async function buildProxies() {
     for (const c of S.cams) if (c.visible && !c.file.proxyUrl) await bcs.invoke('proxy:build', S.project.id, c.id, c.angle);
+  }
+
+  // Tell the reviewer about audio tracks that couldn't be read, so a missing microphone isn't silently overlooked.
+  function warnSkippedAudio(project) {
+    const items = [];
+    for (const g of project.groups || []) for (const a of g.skippedAudio || []) {
+      const what = [a.codecTag && `format "${a.codecTag}"`, a.handler && `labelled "${a.handler}"`].filter(Boolean).join(', ');
+      items.push(`${g.label.split(' · ')[0]}: ${a.friendly}${what ? ` (${what})` : ''}`);
+    }
+    if (!items.length) return;
+    const shown = items.slice(0, 3).join('; ') + (items.length > 3 ? `; and ${items.length - 3} more` : '');
+    toast(`${items.length} audio track${items.length === 1 ? ' is' : 's are'} in a format this app can’t read and ${items.length === 1 ? 'was' : 'were'} left out: ${shown}. The other tracks work normally.`, 15000);
   }
 
   async function maybeAutoProxies() {
@@ -806,7 +907,12 @@
 
   bcs.on('proxy:progress', async (m) => {
     if (!S.project) return;
+    if (!proxiesBusy()) { // a new batch: earlier copies are not part of it
+      for (const k of Object.keys(S.proxy)) if (S.proxy[k].state !== 'error') delete S.proxy[k];
+      P.start('proxy');
+    }
     S.proxy[`${m.groupId}_${m.angle}`] = m;
+    measureProxies();
     if (m.state === 'done') {
       await refreshProject();
       S.engine.setProxyMode(S.useProxies);
@@ -821,9 +927,18 @@
     const hs = S.hash;
     let h = `<div class="section-label group-title">Integrity</div><div class="card">
       <p>Your originals are opened read-only. A fingerprint (SHA-256) of each file lets you show later that nothing changed.</p>`;
-    if (hs.running) h += `<div class="progress"><div style="width:${Math.round(hs.overall * 100)}%"></div></div><div class="row" style="margin-top:10px"><span class="hint">${Math.round(hs.overall * 100)}% of ${bytes(S.project.groups.reduce((a, g) => a + g.files.reduce((b, f) => b + f.size, 0), 0))}</span><button class="btn small" id="hash-cancel">Stop</button></div>`;
-    else h += `<div class="row"><span class="hint">Reads every file once; can take a while on a network drive.</span><button class="btn small" id="hash-start">Fingerprint originals</button></div>`;
+    if (hs.running) h += `${P.html('hash')}<div class="row" style="margin-top:10px"><span class="hint">Reading ${bytes(S.project.groups.reduce((a, g) => a + g.files.reduce((b, f) => b + f.size, 0), 0))}</span><button class="btn small" id="hash-cancel">Stop</button></div>`;
+    else h += `<div class="row"><span class="hint">Reads every file once; can take a while on a network drive.</span><button class="btn small" id="hash-start" ${window.BCS.integrity.running() ? 'disabled' : ''}>Fingerprint originals</button></div>`;
     h += `</div>`;
+    h += `<div class="section-label group-title">Re-check</div>${window.BCS.integrity.html(hs.running)}`;
+    const WHY = {
+      unreadable: 'Could not be read. The file may be damaged, incomplete, or still copying.',
+      format: 'This app does not open this video format.',
+      depth: 'Subfolder too deep to search. Open it separately if it holds video.',
+      folder: 'This folder could not be opened, so any video in it is missing here.',
+      missing: 'Not found at this location.',
+    };
+    if ((S.project.skipped || []).length) h += `<div class="section-label group-title">Not opened</div><div class="card"><p>These are not part of the view, the sync or the transcript.</p>${S.project.skipped.map((x) => `<div class="file" data-path="${esc(x.path)}"><div class="row" style="align-items:flex-start"><div class="f-name">${esc(x.name)}</div><button class="icon-btn" data-act="reveal" title="Show in folder" style="margin:-6px -6px 0 0">${I.reveal(14)}</button></div><div class="f-meta">${WHY[x.reason] || ''}${x.detail ? ' ' + esc(x.detail) : ''}</div></div>`).join('')}</div>`;
     for (const g of S.project.groups) {
       const cam = S.cams.find((c) => c.id === g.id);
       h += `<div class="section-label group-title" style="display:flex;align-items:center;gap:8px">${ctab(cam, true)}${esc(cam.shortLabel)}</div>`;
@@ -844,7 +959,8 @@
       }
     }
     p.innerHTML = h;
-    const hsb = $('#hash-start'); if (hsb) hsb.onclick = () => { S.hash = { running: true, overall: 0, files: {} }; bcs.invoke('hash:start', S.project.id); renderPanel(); };
+    window.BCS.integrity.bind(p);
+    const hsb = $('#hash-start'); if (hsb) hsb.onclick = () => { S.hash = { running: true, overall: 0, files: {} }; P.start('hash'); bcs.invoke('hash:start', S.project.id); renderPanel(); };
     const hcb = $('#hash-cancel'); if (hcb) hcb.onclick = () => bcs.invoke('hash:cancel');
     $$('.file [data-act=reveal]', p).forEach((b) => { b.onclick = () => bcs.invoke('shell:reveal', b.closest('.file').dataset.path); });
   }
@@ -852,7 +968,7 @@
   bcs.on('hash:progress', (m) => {
     const hs = S.hash;
     if (m.path) hs.files[m.path] = Object.assign(hs.files[m.path] || {}, m);
-    if (m.overall != null) hs.overall = m.overall;
+    if (m.overall != null) { hs.overall = m.overall; P.update('hash', m.overall, 1, { skip: m.state === 'cached' }); }
     if (m.state === 'finished' || m.state === 'cancelled') { hs.running = false; refreshProject().then(() => { if (S.tab === 'files') renderPanel(); }); }
     else hs.running = true;
     if (S.tab === 'files') renderPanel();
@@ -887,7 +1003,7 @@
     $$('#tabs button').forEach((b) => { b.onclick = () => selectTab(b.dataset.tab); });
     renderTitlebar();
     window.BCS.app = { S, openFolder, setMode, selectTab, selectCam, runBenchmark, hms, toast };
-    window.BCS.ctx = { S, hms, toast, debounce, selectCam, renderPanel, ctab };
+    window.BCS.ctx = { S, hms, toast, debounce, selectCam, selectTab, renderPanel, ctab, refreshTime: onTime, savePrefs };
     if (bcs.autotest) window.BCS.autotestReady = true;
   }
   init();

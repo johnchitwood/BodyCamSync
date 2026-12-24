@@ -8,6 +8,9 @@ const store = require('./store');
 const dsp = require('./dsp');
 const { readSoundTrackNames } = require('./mp4names');
 const playback = require('./playback');
+const staging = require('./staging');
+const jobs = require('./jobs');
+const verify = require('./verify');
 
 const EXTRACT_VERSION = 2;
 const SYNC_VERSION = 1;
@@ -33,26 +36,41 @@ function projectName(folder) {
 }
 
 // ---------- audio extraction ----------
-async function extractGroupAudio(g, pdir, emit, label) {
+function audioSource(g) {
   // Use the smallest original file that has audio to minimise reads from slow drives.
-  const cands = g.files.filter((f) => f.audio.length && !f.derivative).sort((a, b) => a.size - b.size);
-  const src = cands[0] || g.files.filter((f) => f.audio.length).sort((a, b) => a.size - b.size)[0];
+  const cands = g.files.filter((f) => media.decodableAudio(f).length && !f.derivative).sort((a, b) => a.size - b.size);
+  return cands[0] || g.files.filter((f) => media.decodableAudio(f).length).sort((a, b) => a.size - b.size)[0];
+}
+
+// `stageFor`: a case id when this file should first be copied to this computer (see staging.js), else null.
+async function extractGroupAudio(g, pdir, emit, label, stageFor = null) {
+  const src = audioSource(g);
   if (!src) return null;
   const out = path.join(pdir, 'audio', g.id);
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });
-  const args = ['-i', src.path];
-  for (const a of src.audio) {
+  const audio = media.decodableAudio(src);
+  let input = src.path, fingerprint = null, readShare = 0;
+  if (stageFor) {
+    readShare = 0.7;
+    try {
+      const st = await staging.stage(stageFor, g.id, src.angle, src, { onProgress: (p) => emit(label, p * readShare) });
+      input = st.path;
+      fingerprint = { sha256: st.sha256, size: src.size, mtimeMs: src.mtimeMs, at: Date.now() };
+    } catch (_) { input = src.path; } // fall back to reading the original directly
+  }
+  const args = ['-i', input];
+  for (const a of audio) {
     args.push('-map', `0:a:${a.index}`, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-f', 'wav', path.join(out, `s${a.index}.wav`));
     // playback copy: a lossless 16-bit FLAC always; for AAC also the original track copied unchanged, which replaces
     // the FLAC if (and only if) it is verified to line up with the analysis audio along the whole recording
     args.push('-map', `0:a:${a.index}`, '-vn', '-c:a', 'flac', '-sample_fmt', 's16', '-compression_level', '4', path.join(out, `p${a.index}.flac`));
     if (playback.canCopy(a)) args.push('-map', `0:a:${a.index}`, '-vn', '-c:a', 'copy', path.join(out, `p${a.index}.m4a`));
   }
-  await media.runFfmpeg(media.FFMPEG, args, { duration: src.duration, onProgress: (p) => emit(label, p) });
+  await media.runFfmpeg(media.FFMPEG, args, { duration: src.duration, onProgress: (p) => emit(label, readShare + p * (1 - readShare)) });
 
   const tracks = [];
-  for (const a of src.audio) {
+  for (const a of audio) {
     const wavPath = path.join(out, `s${a.index}.wav`);
     const flacPath = path.join(out, `p${a.index}.flac`);
     const m4aPath = path.join(out, `p${a.index}.m4a`);
@@ -73,7 +91,7 @@ async function extractGroupAudio(g, pdir, emit, label) {
     }
     tracks.push({ index: a.index, name: a.name, friendly: a.friendly, channels: a.channels, silent, rms: Math.round(level * 10) / 10, wav: wavPath, flac: null, env: pooled, envHop: 0.5 });
   }
-  return { source: src.name, sourceKey: fileKey(src), tracks, duration: src.duration };
+  return { source: src.name, sourceKey: fileKey(src), tracks, duration: src.duration, fingerprint: fingerprint && { path: src.path, ...fingerprint } };
 }
 
 // ---------- pairwise sync ----------
@@ -86,7 +104,9 @@ function makePool(n) {
     const w = new Worker(path.join(__dirname, 'syncWorker.js'));
     w.busy = false;
     w.on('message', (m) => {
-      const cb = pending.get(m.id); pending.delete(m.id);
+      const cb = pending.get(m.id);
+      if (m.progress != null) { if (cb && cb.onProgress) cb.onProgress(m.progress); return; }
+      pending.delete(m.id);
       w.busy = false;
       if (cb) m.error ? cb.reject(new Error(m.error)) : cb.resolve(m.result);
       const nxt = waiting.shift();
@@ -97,10 +117,10 @@ function makePool(n) {
   }
   function dispatch(w, job) { w.busy = true; pending.set(job.id, job.cb); w.postMessage(job.msg); }
   return {
-    run(aPath, bPath) {
+    run(aPath, bPath, onProgress) {
       return new Promise((resolve, reject) => {
         const id = ++seq;
-        const job = { id, msg: { id, aPath, bPath }, cb: { resolve, reject } };
+        const job = { id, msg: { id, aPath, bPath }, cb: { resolve, reject, onProgress } };
         const free = workers.find((w) => !w.busy);
         free ? dispatch(free, job) : waiting.push(job);
       });
@@ -111,27 +131,47 @@ function makePool(n) {
 
 function isStrong(r) { return r && r.ok && r.agree >= 10 && r.spreadMs <= 12; }
 
+// How many camera pairs to match at once. Each one needs roughly 18 bytes of memory per sample of the longer
+// recording (about 0.5 GB for 30 minutes) and one processor core; leave some of both for the rest of the app.
+function syncWorkers(groups) {
+  const os = require('os');
+  const longest = Math.max(1, ...groups.map((g) => g.duration || 0));
+  const perPair = longest * 16000 * 18 + 64e6;
+  const byMem = Math.floor((os.freemem() * 0.6) / perPair);
+  const byCpu = (os.cpus() || []).length - 2;
+  return Math.max(1, Math.min(8, byCpu, byMem, (groups.length * (groups.length - 1)) / 2));
+}
+
 async function syncGroups(groups, emit) {
-  const wp = makePool(2);
+  const n = syncWorkers(groups);
+  const wp = makePool(n);
   const pairs = [];
   for (let i = 0; i < groups.length; i++) for (let j = i + 1; j < groups.length; j++) pairs.push([i, j]);
-  let done = 0;
+  let done = 0, lastLabel = '';
+  const partial = new Map(); // pair -> how far along it is, 0..1
+  const report = () => {
+    const sum = [...partial.values()].reduce((a, p) => a + p, 0);
+    emit([`${done} of ${pairs.length} camera pair${pairs.length === 1 ? '' : 's'} compared`, lastLabel].filter(Boolean).join(' · '), sum / pairs.length);
+  };
   const edges = [];
   try {
-    await pool(pairs, 2, async ([i, j]) => {
+    await pool(pairs, n, async ([i, j]) => {
       const A = groups[i].tracks.filter((t) => !t.silent);
       const B = groups[j].tracks.filter((t) => !t.silent);
-      let best = null;
+      let best = null, tried = 0;
+      const pair = `${i}-${j}`, combos = A.length * B.length;
       outer: for (const ta of A) {
         for (const tb of B) {
           let r;
-          try { r = await wp.run(ta.wav, tb.wav); } catch (e) { r = { ok: false, error: String(e) }; }
+          try { r = await wp.run(ta.wav, tb.wav, (p) => { partial.set(pair, (tried + p) / combos); report(); }); } catch (e) { r = { ok: false, error: String(e) }; }
+          tried++;
           if (r.ok && (!best || r.score > best.r.score)) best = { r, ta, tb };
           if (isStrong(r)) break outer;
         }
       }
       done++;
-      emit(`${groups[i].label} ↔ ${groups[j].label}`, done / pairs.length);
+      partial.set(pair, 1); lastLabel = `${groups[i].label} ↔ ${groups[j].label}`;
+      report();
       if (best) {
         const r = best.r;
         edges.push({ a: groups[i].id, b: groups[j].id, aTrack: best.ta.index, bTrack: best.tb.index, lag: r.lag, delta: -r.lag, spreadMs: r.spreadMs, agree: r.agree, good: r.good, total: r.total, score: r.score, driftPpm: r.driftPpm });
@@ -193,32 +233,45 @@ function solve(groups, edges) {
 
 // ---------- main entry ----------
 // `files` (optional): a hand-picked list of video files, used instead of scanning a whole folder.
-async function analyze(folder, { emit, force = false, files: selected = null }) {
+// `notFrom` (optional): earlier cases the user said this one is not a continuation of.
+async function analyze(folder, { emit, force = false, files: selected = null, notFrom = [] }) {
   const id = selected ? store.idForFiles(selected) : store.idFor(folder);
   const pdir = store.dir(id);
-  const prev = force ? null : store.load(id);
-  const send = (phase, label, pct, detail) => emit({ phase, label, pct, detail });
+  const saved = store.load(id);
+  const prev = force ? null : saved;
+  // `part` is how far along the current step is (0..1). `work` says how much there is to do in the slow steps, once
+  // that is known, so the screen can estimate the time left: bytes to read, and seconds of audio to compare.
+  const SPAN = { scan: [0, 0.05], audio: [0.05, 0.6], sync: [0.6, 0.98], done: [0, 1] };
+  let work = null;
+  const send = (phase, label, pct, detail) => {
+    const [a, b] = SPAN[phase];
+    emit({ phase, label, pct, detail, part: Math.max(0, Math.min(1, (pct - a) / (b - a))), work });
+  };
 
   send('scan', selected ? 'Reading files' : 'Reading folder', 0);
-  const paths = selected ? selected.filter((p) => fs.existsSync(p)).sort() : media.listVideos(folder);
+  const skipped = [];
+  const paths = selected ? selected.filter((p) => fs.existsSync(p)).sort() : media.listVideos(folder, 3, skipped);
+  if (selected) for (const p of selected) if (!fs.existsSync(p)) skipped.push({ path: p, reason: 'missing' });
   if (!paths.length) throw new Error(selected ? 'None of the selected files could be found.' : 'No video files found in that folder.');
 
   const prevFiles = new Map();
   if (prev) for (const g of prev.groups) for (const f of g.files) prevFiles.set(fileKey(f), f);
   let scanned = 0;
   const summaries = await pool(paths, 4, async (p) => {
-    const st = fs.statSync(p);
+    let st;
+    try { st = fs.statSync(p); } catch (e) { scanned++; skipped.push({ path: p, reason: 'unreadable', detail: e.code || e.message }); return null; }
     const k = `${p}|${st.size}|${Math.round(st.mtimeMs)}`;
     let s = prevFiles.get(k);
-    if (s && s.summaryVersion !== 3) s = null;
+    if (s && s.summaryVersion !== 4) s = null;
     if (!s) {
-      try { s = media.summarize(p, st, await media.probe(p), await readSoundTrackNames(p)); } catch (e) { s = null; }
+      try { s = media.summarize(p, st, await media.probe(p), await readSoundTrackNames(p)); } catch (e) { s = null; skipped.push({ path: p, reason: 'unreadable', detail: String((e && e.message) || e).slice(0, 300) }); }
     }
     scanned++;
     send('scan', 'Reading folder', (scanned / paths.length) * 0.05, path.basename(p));
     return s;
   });
   const files = summaries.filter(Boolean);
+  if (!files.length) throw new Error(`None of the ${paths.length} video file${paths.length === 1 ? '' : 's'} could be read. ${skipped.filter((x) => x.reason === 'unreadable').slice(0, 3).map((x) => `${path.basename(x.path)}: ${x.detail}`).join('; ')}`);
   const groups = media.groupFiles(files);
 
   // reuse prior audio analysis where the source file is unchanged
@@ -226,13 +279,25 @@ async function analyze(folder, { emit, force = false, files: selected = null }) 
   const todo = [];
   for (const g of groups) {
     const pg = prevGroups.get(g.id);
-    const src = g.files.filter((f) => f.audio.length && !f.derivative).sort((a, b) => a.size - b.size)[0] || g.files.filter((f) => f.audio.length).sort((a, b) => a.size - b.size)[0];
+    const src = audioSource(g);
     const reusable = pg && pg.extractVersion === EXTRACT_VERSION && src && pg.sourceKey === fileKey(src) && pg.tracks && pg.tracks.every((t) => fs.existsSync(t.wav) && (t.silent || playback.playbackPath(t)));
     if (reusable) {
       // refresh display names from the (possibly newer) file summary
       pg.tracks.forEach((t) => { const a = src.audio[t.index]; if (a) { t.name = a.name; t.friendly = a.friendly; } });
       g.tracks = pg.tracks; g.audioSource = pg.audioSource; g.sourceKey = pg.sourceKey; g.extractVersion = EXTRACT_VERSION; }
     else todo.push(g);
+  }
+  const syncAgain = groups.length > 1 && (todo.length > 0 || !(prev && prev.sync && prev.sync.key === SYNC_VERSION + '|' + groups.map((g) => g.id + ':' + g.sourceKey).join(',')));
+  work = { audio: 0, sync: 0 };
+  for (const g of todo) { const src = audioSource(g); if (src) work.audio += src.size; }
+  if (syncAgain) groups.forEach((a, i) => groups.slice(i + 1).forEach((b) => { work.sync += Math.max(a.files[0].duration || 0, b.files[0].duration || 0); }));
+
+  // audio tracks no decoder exists for: left out of extraction, listed so the reviewer knows they weren't heard
+  for (const g of groups) {
+    g.skippedAudio = [];
+    for (const f of g.files) for (const a of media.undecodableAudio(f)) {
+      g.skippedAudio.push({ file: f.name, index: a.index, friendly: a.friendly, codec: a.codec || '', codecTag: a.codecTag || '', handler: a.handler || '' });
+    }
   }
 
   let finished = 0;
@@ -241,9 +306,32 @@ async function analyze(folder, { emit, force = false, files: selected = null }) 
     const sum = todo.reduce((p, g) => p + (frac.get(g.id) || 0), 0);
     send('audio', 'Preparing audio', 0.05 + 0.55 * (sum / Math.max(1, todo.length)), [...frac.entries()].filter(([, v]) => v < 1).map(([k]) => groups.find((x) => x.id === k).label).join(', '));
   };
+  // Which files to copy to this computer first, so the local video copy made next doesn't read the drive again:
+  // only where that copy will be made automatically (same rules as the Playback tab), and only with room to spare.
+  const prefs = (prev && prev.prefs) || {};
+  const toStage = new Set();
+  if (prefs.autoProxies !== false && process.env.BCS_NO_STAGING !== '1') {
+    const watched = groups.filter((g) => !(prefs.visible && prefs.visible[g.id] === false));
+    const est = watched.reduce((a, g) => a + (g.duration || 0) * 5e6 / 8 * 1.15, 0);
+    let room = jobs.freeBytes() - est - 25e9;
+    if (est <= 8e9) {
+      for (const g of todo) {
+        if (!watched.includes(g)) continue;
+        const src = audioSource(g);
+        const shown = (prefs.angle && prefs.angle[g.id]) || (g.files[0] && g.files[0].angle);
+        if (!src || src.angle !== shown) continue;
+        if (fs.existsSync(path.join(pdir, 'proxies', `${g.id}_${src.angle}.mp4`))) continue;
+        if (room - src.size < 0) continue;
+        room -= src.size;
+        toStage.add(g.id);
+      }
+    }
+  }
+  const fingerprints = [];
   if (todo.length) {
     await pool(todo, 2, async (g) => {
-      const r = await extractGroupAudio(g, pdir, (_, p) => { frac.set(g.id, p); reportAudio(); }, g.label);
+      const r = await extractGroupAudio(g, pdir, (_, p) => { frac.set(g.id, p); reportAudio(); }, g.label, toStage.has(g.id) ? id : null);
+      if (r && r.fingerprint) fingerprints.push(r.fingerprint);
       if (!r) { g.tracks = []; g.audioSource = null; g.extractVersion = EXTRACT_VERSION; frac.set(g.id, 1); return; }
       g.tracks = r.tracks; g.audioSource = r.source; g.sourceKey = r.sourceKey; g.extractVersion = EXTRACT_VERSION;
       frac.set(g.id, 1); finished++; reportAudio();
@@ -267,18 +355,46 @@ async function analyze(folder, { emit, force = false, files: selected = null }) 
     sync = { key: syncKey, edges: [], residuals: [], solvedAt: Date.now() };
   }
 
+  // Read the saved case again: the user may have changed something while this ran.
+  const now = store.load(id) || saved || {};
+  // "Re-analyze" keeps manual adjustments too, except on a camera whose computed position came out different:
+  // an adjustment made to the old position would be wrong there. Those are listed so the user can redo them.
+  const nudges = { ...(now.nudges || {}) };
+  const droppedNudges = [];
+  if (force && saved) for (const g of groups) {
+    const was = (saved.groups || []).find((x) => x.id === g.id);
+    if (nudges[g.id] && was && Math.abs((was.start || 0) - g.start) > 0.005) { droppedNudges.push({ id: g.id, seconds: nudges[g.id] }); delete nudges[g.id]; }
+  }
+
   const project = {
     id, folder: path.resolve(folder), version: 1,
     name: selected ? `${projectName(path.resolve(folder))} · ${paths.length} file${paths.length === 1 ? '' : 's'}` : projectName(path.resolve(folder)),
     selection: selected ? [...paths] : null,
     groups, sync,
-    nudges: (prev && prev.nudges) || {},
-    prefs: (prev && prev.prefs) || {},
-    hashes: (prev && prev.hashes) || {},
+    skipped: skipped.map((x) => ({ ...x, name: path.basename(x.path) })),
+    nudges,
+    prefs: now.prefs || {},
+    hashes: now.hashes || {},
+    earlierHashes: now.earlierHashes || [],
+    earlierFolders: now.earlierFolders || [],
+    notFrom: [...new Set([...(now.notFrom || []), ...notFrom])],
   };
+  // Fingerprints taken while copying (the same bytes the Files tab would read), so those files needn't be read again.
+  // If a file has changed since it was first fingerprinted, that first fingerprint goes on the permanent list.
+  const replaced = [];
+  for (const fp of fingerprints) {
+    const { path: p, ...rest } = fp, was = project.hashes[p];
+    if (was && was.sha256 && was.sha256 !== rest.sha256) replaced.push({ path: p, ...was });
+    project.hashes[p] = rest;
+  }
   store.save(id, project);
+  if (replaced.length) verify.record(id, replaced);
+  // Temporary copies that no local-copy job picks up within a minute (copies turned off, not enough room, another
+  // case opened) are deleted, as are any left from other cases.
+  staging.sweep(id);
+  if (toStage.size) setTimeout(() => staging.sweepUnclaimed(id, jobs.proxyClaimed), 60000).unref();
   send('done', 'Ready', 1);
-  return project;
+  return { ...project, droppedNudges };
 }
 
 // Add file:// URLs for the renderer (kept out of the saved JSON).

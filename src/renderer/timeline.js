@@ -54,8 +54,14 @@
       this.fit();
     }
     setMarks(times) { this.marks = times || []; this.dirty = true; }
+    setNotes(list) { this.notes = list || []; this.dirty = true; }          // bookmarks
+    setRange(a, b) { this.range = a == null && b == null ? null : [a, b]; this.dirty = true; } // clip start and end
+    setClock(fn) { this.clock = fn; this.dirty = true; }                   // (T) => time of day, or null
+    setSpans(spans) { this.spans = spans || []; this.dirty = true; } // when the person or thing picked in the Find tab is seen
     fit() { this.v0 = 0; this.v1 = Math.max(1, this.engine.duration); this.dirty = true; }
     invalidate() { this.dirty = true; }
+    // Analysis tab: functions, so flags and silences follow sync changes. flags: [{ t, n }], silences(cam): [{ s, e }]
+    setAnalysis({ flags, silences }) { this.flags = flags; this.silences = silences; this.dirty = true; }
 
     resize() {
       const r = this.c.parentElement.getBoundingClientRect();
@@ -244,6 +250,23 @@
             const half = Math.max(0.5, a * (lh / 2 - 2));
             ctx.fillRect(x, mid - half, 1, half * 2);
           }
+          // stretches where this camera's sound track is silent
+          for (const q of this.silences ? this.silences(c) : []) {
+            const a = clamp(this.t2x(q.s), xs, xe), b = clamp(this.t2x(q.e), xs, xe);
+            if (b - a < 0.5 && (q.e < this.v0 || q.s > this.v1)) continue;
+            ctx.save();
+            ctx.beginPath(); ctx.rect(a, y, Math.max(2, b - a), lh); ctx.clip();
+            ctx.fillStyle = rgba(red, 0.22); ctx.fillRect(a, y, Math.max(2, b - a), lh);
+            ctx.strokeStyle = rgba(red, 0.7); ctx.lineWidth = 1; ctx.beginPath();
+            for (let x = a - lh; x < b + lh; x += 6) { ctx.moveTo(x, y + lh); ctx.lineTo(x + lh, y); }
+            ctx.stroke(); ctx.restore();
+          }
+          for (const s of this.spans || []) {
+            if (s.cam !== c.id || s.t1 < this.v0 || s.t0 > this.v1) continue;
+            const a = clamp(this.t2x(s.t0), left, right), b = clamp(this.t2x(s.t1), left, right);
+            ctx.globalAlpha = s.faint ? 0.5 : 1; ctx.fillStyle = s.color;
+            ctx.fillRect(a, y + lh - 4, Math.max(2, b - a), 4); ctx.globalAlpha = 1;
+          }
         }
       });
       ctx.restore();
@@ -251,6 +274,27 @@
         const th = Math.max(24, (geom.viewH * geom.viewH) / geom.content);
         const ty = RULER + 3 + (geom.viewH - th) * (this.scrollY / geom.maxScroll);
         ctx.fillStyle = 'rgba(255,255,255,.2)'; ctx.beginPath(); ctx.roundRect(W - 6, ty, 3, th, 2); ctx.fill();
+      }
+
+      // clip range
+      if (this.range) {
+        const [a, b] = this.range;
+        const xa = clamp(this.t2x(a == null ? b : a), left, right), xb = clamp(this.t2x(b == null ? a : b), left, right);
+        if (a != null && b != null && xb > xa) { ctx.fillStyle = 'rgba(241, 223, 118, .14)'; ctx.fillRect(xa, RULER, xb - xa, H - RULER); }
+        ctx.fillStyle = '#f1df76';
+        for (const [t, dir] of [[a, 1], [b, -1]]) {
+          if (t == null || t < this.v0 || t > this.v1) continue;
+          const x = Math.round(this.t2x(t));
+          ctx.fillRect(x - 0.5, RULER, 1, H - RULER); ctx.fillRect(dir > 0 ? x : x - 5, RULER, 5, 2); ctx.fillRect(dir > 0 ? x : x - 5, H - 2, 5, 2);
+        }
+      }
+
+      // bookmarks: a small ribbon on the ruler
+      for (const n of this.notes || []) {
+        if (n.t < this.v0 || n.t > this.v1) continue;
+        const x = Math.round(this.t2x(n.t));
+        ctx.fillStyle = text;
+        ctx.beginPath(); ctx.moveTo(x - 4, RULER - 12); ctx.lineTo(x + 4, RULER - 12); ctx.lineTo(x + 4, RULER - 1); ctx.lineTo(x, RULER - 4); ctx.lineTo(x - 4, RULER - 1); ctx.closePath(); ctx.fill();
       }
 
       // search matches
@@ -263,11 +307,23 @@
         }
       }
 
+      // stop timer events: numbered like the list in the Analysis tab
+      for (const f of this.flags ? this.flags() : []) {
+        if (f.t < this.v0 || f.t > this.v1) continue;
+        const x = Math.round(this.t2x(f.t)) + 0.5;
+        ctx.strokeStyle = 'rgba(245,208,106,.75)'; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(x, RULER); ctx.lineTo(x, H); ctx.stroke(); ctx.setLineDash([]);
+        ctx.font = '700 10px "Public Sans", system-ui, sans-serif'; ctx.textAlign = 'center';
+        const w = Math.max(13, ctx.measureText(String(f.n)).width + 6);
+        ctx.fillStyle = '#f5d06a'; ctx.fillRect(x - w / 2, RULER, w, 13);
+        ctx.fillStyle = '#17212c'; ctx.fillText(String(f.n), x, RULER + 7); ctx.textAlign = 'left';
+      }
+
       // hover
       if (this.hover && !this.dragging) {
         ctx.strokeStyle = 'rgba(255,255,255,.18)';
         ctx.beginPath(); ctx.moveTo(Math.round(this.hover.x) + 0.5, RULER); ctx.lineTo(Math.round(this.hover.x) + 0.5, H); ctx.stroke();
-        const label = fmt(this.hover.t, true);
+        const label = fmt(this.hover.t, true) + (this.clock ? '  ·  ' + this.clock(this.hover.t) : '');
         ctx.font = '500 11px "Public Sans", system-ui, sans-serif';
         const tw = ctx.measureText(label).width + 12;
         const bx = clamp(this.hover.x - tw / 2, left, W - tw - 4);

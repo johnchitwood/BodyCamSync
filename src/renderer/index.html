@@ -14,6 +14,7 @@
         <button class="tb-menu" data-menu="file" title="File (Alt+F)">File</button>
         <button class="tb-menu" data-menu="help" title="Help (Alt+H)">Help</button>
       </nav>
+      <span class="tag tb-test" id="tb-test" hidden title="Test version. It keeps its own copy of your cases, apart from the installed BodyCamSync.">TEST VERSION</span>
       <div class="titlebar-title" id="tb-title"></div>
       <div class="titlebar-actions" id="tb-actions"></div>
     </header>
@@ -37,7 +38,7 @@
         </div>
 
         <div class="recents" id="recents" hidden>
-          <div class="recents-head"><div class="section-label">Recent</div><button class="btn small ghost" id="free-btn">Free up space…</button></div>
+          <div class="recents-head"><div class="section-label">Recent</div><span><button class="btn small ghost" id="search-all">Search all cases…</button> <button class="btn small ghost" id="free-btn">Free up space…</button></span></div>
           <div id="free-panel" class="free-panel" hidden></div>
           <div id="recents-list"></div>
         </div>
@@ -54,7 +55,14 @@
           <div class="step" data-step="audio"><span class="dot"></span><div class="step-body"><div class="step-title">Prepare audio</div><div class="step-detail"></div></div></div>
           <div class="step" data-step="sync"><span class="dot"></span><div class="step-body"><div class="step-title">Match cameras by sound</div><div class="step-detail"></div></div></div>
         </div>
-        <div class="bar"><div class="bar-fill" id="proc-bar"></div></div>
+        <div class="proc-progress" id="proc-progress" data-prog="analysis">
+          <div class="bar" role="progressbar" aria-label="Preparing" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar-fill" id="proc-bar"></div></div>
+          <dl class="proc-figs">
+            <div><dt>Complete</dt><dd class="prog-pct">0%</dd></div>
+            <div><dt>Elapsed</dt><dd class="prog-elapsed">0:00</dd></div>
+            <div><dt>Time left (estimate)</dt><dd class="prog-remaining">Estimating…</dd></div>
+          </dl>
+        </div>
         <div class="proc-foot" id="proc-foot">The first time a folder is opened this takes a few minutes, mostly reading from the drive. After that it opens immediately.</div>
         <div class="proc-error" id="proc-error" hidden></div>
         <button class="btn" id="proc-back" hidden>Back</button>
@@ -91,6 +99,7 @@
                 <option value="1.5">1.5×</option>
                 <option value="2">2×</option>
               </select>
+              <button class="icon-btn" id="btn-mark" title="Bookmark this moment  M"></button>
               <button class="icon-btn cc-btn" id="btn-cc" title="Show captions  C" aria-pressed="false"></button>
               <div class="seg" id="mode-seg" role="group" aria-label="Layout">
                 <button data-mode="grid" title="Grid  G"></button>
@@ -106,6 +115,10 @@
           <nav class="tabs" id="tabs">
             <button data-tab="cameras" class="on">Cameras</button>
             <button data-tab="transcript">Transcript</button>
+            <button data-tab="report">Report</button>
+            <button data-tab="notes">Notes</button>
+            <button data-tab="find">Find</button>
+            <button data-tab="analysis">Analysis</button>
             <button data-tab="sync">Sync</button>
             <button data-tab="playback">Playback</button>
             <button data-tab="files">Files</button>
@@ -119,10 +132,21 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="icons.js"></script>
+  <script src="progress.js"></script>
   <script src="engine.js"></script>
   <script src="timeline.js"></script>
+  <script src="../shared/gaps.js"></script>
+  <script src="../shared/keymoments.js"></script>
+  <script src="findings.js"></script>
   <script src="transcript.js"></script>
   <script src="captions.js"></script>
+  <script src="notes.js"></script>
+  <script src="integrity.js"></script>
+  <script src="searchall.js"></script>
+  <script src="reportMatch.js"></script>
+  <script src="report.js"></script>
+  <script src="facematch.js"></script>
+  <script src="vision.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
