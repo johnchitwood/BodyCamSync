@@ -43,8 +43,7 @@ function audioSource(g) {
 }
 
 // `stageFor`: a case id when this file should first be copied to this computer (see staging.js), else null.
-async function extractGroupAudio(g, pdir, emit, label, stageFor = null) {
-  const src = audioSource(g);
+async function extractGroupAudio(g, src, pdir, emit, label, stageFor = null) {
   if (!src) return null;
   const out = path.join(pdir, 'audio', g.id);
   fs.rmSync(out, { recursive: true, force: true });
@@ -133,20 +132,22 @@ function isStrong(r) { return r && r.ok && r.agree >= 10 && r.spreadMs <= 12; }
 
 // How many camera pairs to match at once. Each one needs roughly 18 bytes of memory per sample of the longer
 // recording (about 0.5 GB for 30 minutes) and one processor core; leave some of both for the rest of the app.
-function syncWorkers(groups) {
+function syncWorkers(groups, pairs) {
   const os = require('os');
   const longest = Math.max(1, ...groups.map((g) => g.duration || 0));
   const perPair = longest * 16000 * 18 + 64e6;
   const byMem = Math.floor((os.freemem() * 0.6) / perPair);
   const byCpu = (os.cpus() || []).length - 2;
-  return Math.max(1, Math.min(8, byCpu, byMem, (groups.length * (groups.length - 1)) / 2));
+  return Math.max(1, Math.min(8, byCpu, byMem, pairs));
 }
 
-async function syncGroups(groups, emit) {
-  const n = syncWorkers(groups);
-  const wp = makePool(n);
+// `known` holds the ids of cameras already compared with each other, so only pairs with another camera are matched.
+async function syncGroups(groups, emit, known = new Set()) {
   const pairs = [];
-  for (let i = 0; i < groups.length; i++) for (let j = i + 1; j < groups.length; j++) pairs.push([i, j]);
+  for (let i = 0; i < groups.length; i++) for (let j = i + 1; j < groups.length; j++) if (!(known.has(groups[i].id) && known.has(groups[j].id))) pairs.push([i, j]);
+  if (!pairs.length) return [];
+  const n = syncWorkers(groups, pairs.length);
+  const wp = makePool(n);
   let done = 0, lastLabel = '';
   const partial = new Map(); // pair -> how far along it is, 0..1
   const report = () => {
@@ -181,13 +182,15 @@ async function syncGroups(groups, emit) {
   return edges;
 }
 
-function solve(groups, edges) {
+// `fixed` (camera id -> saved camera) are cameras already lined up. They stay exactly where they are and the others are
+// placed around them. It must include the first camera, unless it is empty.
+function solve(groups, edges, fixed = new Map()) {
   const idx = new Map(groups.map((g, i) => [g.id, i]));
   const starts = new Array(groups.length).fill(null);
   const via = new Array(groups.length).fill(null);
   const used = new Set();
   starts[0] = 0;
-  const inTree = () => starts.map((s, i) => (s !== null ? i : -1)).filter((i) => i >= 0);
+  groups.forEach((g, i) => { if (fixed.has(g.id)) starts[i] = fixed.get(g.id).start; });
   for (;;) {
     let best = null;
     for (const e of edges) {
@@ -206,7 +209,7 @@ function solve(groups, edges) {
   for (let i = 0; i < groups.length; i++) {
     if (starts[i] !== null) continue;
     const g = groups[i];
-    starts[i] = ref.nominalStart && g.nominalStart ? g.nominalStart - ref.nominalStart : 0;
+    starts[i] = starts[0] + (ref.nominalStart && g.nominalStart ? g.nominalStart - ref.nominalStart : 0);
     via[i] = { estimate: true };
   }
   const min = Math.min(...starts);
@@ -218,8 +221,9 @@ function solve(groups, edges) {
   }
   groups.forEach((g, i) => {
     g.start = starts[i] - min;
-    const v = via[i];
-    if (i === 0 && !v) { g.syncMethod = 'reference'; g.syncQuality = { level: 'reference' }; }
+    const v = via[i], was = fixed.get(g.id);
+    if (was) { g.syncMethod = was.syncMethod; g.syncQuality = was.syncQuality; }
+    else if (i === 0 && !v) { g.syncMethod = 'reference'; g.syncQuality = { level: 'reference' }; }
     else if (v && v.estimate) { g.syncMethod = 'filename'; g.syncQuality = { level: 'estimate' }; }
     else {
       g.syncMethod = 'audio';
@@ -234,7 +238,9 @@ function solve(groups, edges) {
 // ---------- main entry ----------
 // `files` (optional): a hand-picked list of video files, used instead of scanning a whole folder.
 // `notFrom` (optional): earlier cases the user said this one is not a continuation of.
-async function analyze(folder, { emit, force = false, files: selected = null, notFrom = [] }) {
+// `add` (optional): videos from anywhere to add to this case. They are remembered in the case's `added` list, apart from
+// its folder or selection, so the case keeps its id and everything saved under it.
+async function analyze(folder, { emit, force = false, files: selected = null, notFrom = [], add = [] }) {
   const id = selected ? store.idForFiles(selected) : store.idFor(folder);
   const pdir = store.dir(id);
   const saved = store.load(id);
@@ -253,6 +259,10 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
   const paths = selected ? selected.filter((p) => fs.existsSync(p)).sort() : media.listVideos(folder, 3, skipped);
   if (selected) for (const p of selected) if (!fs.existsSync(p)) skipped.push({ path: p, reason: 'missing' });
   if (!paths.length) throw new Error(selected ? 'None of the selected files could be found.' : 'No video files found in that folder.');
+  // videos added after the first import
+  const own = new Set(paths), adding = new Set(add.filter((p) => !own.has(p)));
+  let added = [...new Set([...((saved && saved.added) || []), ...adding])].filter((p) => !own.has(p));
+  for (const p of added) { if (fs.existsSync(p)) paths.push(p); else skipped.push({ path: p, reason: 'missing' }); }
 
   const prevFiles = new Map();
   if (prev) for (const g of prev.groups) for (const f of g.files) prevFiles.set(fileKey(f), f);
@@ -272,14 +282,24 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
   });
   const files = summaries.filter(Boolean);
   if (!files.length) throw new Error(`None of the ${paths.length} video file${paths.length === 1 ? '' : 's'} could be read. ${skipped.filter((x) => x.reason === 'unreadable').slice(0, 3).map((x) => `${path.basename(x.path)}: ${x.detail}`).join('; ')}`);
-  const groups = media.groupFiles(files);
+  // A video that was just picked but can't be read is not made part of the case.
+  const notAdded = skipped.filter((x) => adding.has(x.path));
+  if (notAdded.length) { const bad = new Set(notAdded.map((x) => x.path)); added = added.filter((p) => !bad.has(p)); }
+  const savedGroups = new Map(((saved && saved.groups) || []).map((g) => [g.id, g]));
+  const wasOrder = (saved && (saved.order || (saved.groups || []).map((g) => g.id))) || [];
+  const groups = media.groupFiles(files, { order: wasOrder, groups: [...savedGroups.values()], added });
+  // Keep the sound source a camera already has: its transcript and sync were made from it.
+  const sourceOf = new Map(groups.map((g) => {
+    const was = savedGroups.get(g.id);
+    return [g.id, (was && was.sourceKey && g.files.find((f) => fileKey(f) === was.sourceKey && media.decodableAudio(f).length)) || audioSource(g)];
+  }));
 
   // reuse prior audio analysis where the source file is unchanged
   const prevGroups = new Map(prev ? prev.groups.map((g) => [g.id, g]) : []);
   const todo = [];
   for (const g of groups) {
     const pg = prevGroups.get(g.id);
-    const src = audioSource(g);
+    const src = sourceOf.get(g.id);
     const reusable = pg && pg.extractVersion === EXTRACT_VERSION && src && pg.sourceKey === fileKey(src) && pg.tracks && pg.tracks.every((t) => fs.existsSync(t.wav) && (t.silent || playback.playbackPath(t)));
     if (reusable) {
       // refresh display names from the (possibly newer) file summary
@@ -288,9 +308,21 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
     else todo.push(g);
   }
   const syncAgain = groups.length > 1 && (todo.length > 0 || !(prev && prev.sync && prev.sync.key === SYNC_VERSION + '|' + groups.map((g) => g.id + ':' + g.sourceKey).join(',')));
+  // Cameras lined up earlier, from the same sound, are not compared with each other again. Those matched by sound stay
+  // where they are; one that was only placed by its file name may now be matched through a new camera.
+  const known = new Set(), fixed = new Map();
+  if (prev && prev.sync && String(prev.sync.key).startsWith(SYNC_VERSION + '|')) {
+    for (const g of groups) {
+      const pg = prevGroups.get(g.id), src = sourceOf.get(g.id);
+      if (!pg || !Number.isFinite(pg.start) || (pg.sourceKey || null) !== (src ? fileKey(src) : null)) continue;
+      known.add(g.id);
+      if (pg.syncMethod !== 'filename') fixed.set(g.id, pg);
+    }
+    if (!fixed.has(groups[0].id)) { known.clear(); fixed.clear(); }
+  }
   work = { audio: 0, sync: 0 };
-  for (const g of todo) { const src = audioSource(g); if (src) work.audio += src.size; }
-  if (syncAgain) groups.forEach((a, i) => groups.slice(i + 1).forEach((b) => { work.sync += Math.max(a.files[0].duration || 0, b.files[0].duration || 0); }));
+  for (const g of todo) { const src = sourceOf.get(g.id); if (src) work.audio += src.size; }
+  if (syncAgain) groups.forEach((a, i) => groups.slice(i + 1).forEach((b) => { if (known.has(a.id) && known.has(b.id)) return; work.sync += Math.max(a.files[0].duration || 0, b.files[0].duration || 0); }));
 
   // audio tracks no decoder exists for: left out of extraction, listed so the reviewer knows they weren't heard
   for (const g of groups) {
@@ -317,7 +349,7 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
     if (est <= 8e9) {
       for (const g of todo) {
         if (!watched.includes(g)) continue;
-        const src = audioSource(g);
+        const src = sourceOf.get(g.id);
         const shown = (prefs.angle && prefs.angle[g.id]) || (g.files[0] && g.files[0].angle);
         if (!src || src.angle !== shown) continue;
         if (fs.existsSync(path.join(pdir, 'proxies', `${g.id}_${src.angle}.mp4`))) continue;
@@ -330,7 +362,7 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
   const fingerprints = [];
   if (todo.length) {
     await pool(todo, 2, async (g) => {
-      const r = await extractGroupAudio(g, pdir, (_, p) => { frac.set(g.id, p); reportAudio(); }, g.label, toStage.has(g.id) ? id : null);
+      const r = await extractGroupAudio(g, sourceOf.get(g.id), pdir, (_, p) => { frac.set(g.id, p); reportAudio(); }, g.label, toStage.has(g.id) ? id : null);
       if (r && r.fingerprint) fingerprints.push(r.fingerprint);
       if (!r) { g.tracks = []; g.audioSource = null; g.extractVersion = EXTRACT_VERSION; frac.set(g.id, 1); return; }
       g.tracks = r.tracks; g.audioSource = r.source; g.sourceKey = r.sourceKey; g.extractVersion = EXTRACT_VERSION;
@@ -347,8 +379,9 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
     for (const g of groups) { const pg = prevGroups.get(g.id); g.start = pg.start; g.syncMethod = pg.syncMethod; g.syncQuality = pg.syncQuality; }
   } else if (groups.length > 1) {
     send('sync', 'Matching audio between cameras', 0.6, '');
-    const edges = await syncGroups(groups, (label, p) => send('sync', 'Matching audio between cameras', 0.6 + 0.38 * p, label));
-    const residuals = solve(groups, edges);
+    const edges = known.size ? prev.sync.edges.filter((e) => known.has(e.a) && known.has(e.b)) : [];
+    edges.push(...await syncGroups(groups, (label, p) => send('sync', 'Matching audio between cameras', 0.6 + 0.38 * p, label), known));
+    const residuals = solve(groups, edges, fixed);
     sync = { key: syncKey, edges, residuals, solvedAt: Date.now() };
   } else {
     groups[0].start = 0; groups[0].syncMethod = 'reference'; groups[0].syncQuality = { level: 'reference' };
@@ -360,18 +393,23 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
   // "Re-analyze" keeps manual adjustments too, except on a camera whose computed position came out different:
   // an adjustment made to the old position would be wrong there. Those are listed so the user can redo them.
   const nudges = { ...(now.nudges || {}) };
+  // Positions are compared relative to the first camera: a new camera that starts earlier moves them all alike.
   const droppedNudges = [];
-  if (force && saved) for (const g of groups) {
-    const was = (saved.groups || []).find((x) => x.id === g.id);
-    if (nudges[g.id] && was && Math.abs((was.start || 0) - g.start) > 0.005) { droppedNudges.push({ id: g.id, seconds: nudges[g.id] }); delete nudges[g.id]; }
+  const wasFirst = savedGroups.get(groups[0].id);
+  const moved = wasFirst ? groups[0].start - (wasFirst.start || 0) : 0;
+  if ((force || known.size) && saved) for (const g of groups) {
+    const was = savedGroups.get(g.id);
+    if (nudges[g.id] && was && Math.abs((was.start || 0) + moved - g.start) > 0.005) { droppedNudges.push({ id: g.id, seconds: nudges[g.id] }); delete nudges[g.id]; }
   }
 
   const project = {
     id, folder: path.resolve(folder), version: 1,
     name: selected ? `${projectName(path.resolve(folder))} · ${paths.length} file${paths.length === 1 ? '' : 's'}` : projectName(path.resolve(folder)),
-    selection: selected ? [...paths] : null,
+    selection: selected ? [...selected] : null,
+    added,
+    order: [...new Set([...wasOrder, ...groups.map((g) => g.id)])],
     groups, sync,
-    skipped: skipped.map((x) => ({ ...x, name: path.basename(x.path) })),
+    skipped: skipped.filter((x) => !adding.has(x.path)).map((x) => ({ ...x, name: path.basename(x.path) })),
     nudges,
     prefs: now.prefs || {},
     hashes: now.hashes || {},
@@ -394,15 +432,19 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
   staging.sweep(id);
   if (toStage.size) setTimeout(() => staging.sweepUnclaimed(id, jobs.proxyClaimed), 60000).unref();
   send('done', 'Ready', 1);
-  return { ...project, droppedNudges };
+  if (!add.length) return { ...project, droppedNudges };
+  const placed = groups.filter((g) => g.files.some((f) => adding.has(f.path)));
+  return { ...project, droppedNudges, addResult: { files: files.filter((f) => adding.has(f.path)).length, cameras: placed.map((g) => g.id), notAdded: notAdded.map((x) => ({ name: path.basename(x.path), detail: x.detail })), moved } };
 }
 
 // Add file:// URLs for the renderer (kept out of the saved JSON).
 function decorate(project) {
   const p = JSON.parse(JSON.stringify(project));
   const pdir = store.dir(p.id);
+  const added = new Set(p.added || []);
   for (const g of p.groups) {
     for (const f of g.files) {
+      f.added = added.has(f.path);
       f.url = pathToFileURL(f.path).href;
       const prox = path.join(pdir, 'proxies', `${g.id}_${f.angle}.mp4`);
       f.proxyUrl = fs.existsSync(prox) ? pathToFileURL(prox).href : null;
