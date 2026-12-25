@@ -91,6 +91,10 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
 
 - Open a whole folder, or just some files: "choose individual files", drop several files on the front screen,
   or File → Open Files… (⇧⌘O). A hand-picked set is its own case, remembered in Recent.
+- Add videos to an open case with "Add videos…" (title bar or Cameras tab), File → "Add Videos to This Case…", or by dropping
+  files or a folder on the window. They can come from any folder, and are remembered in the case's `added` list. Cameras already in the case keep their letters, angles,
+  sound source and positions; only the new cameras are compared with the rest. If a new one starts earliest, elapsed times
+  shift and notes move with their cameras. Files tab → "Remove from case…" takes an added video out again.
 - Front screen → "Free up space…": per case, remove local video copies and/or prepared audio (audio is re-made the
   next time the case is opened). Originals, transcripts, speaker names and edits are never removed.
 - Drag the bar above the timeline to resize it (double-click: fit every camera). With many cameras the lanes scroll

@@ -84,6 +84,7 @@ function fileItems(withRecents) {
   return [
     { label: 'Open Folder…', accelerator: 'CmdOrCtrl+O', click: () => send('menu:open') },
     { label: 'Open Files…', accelerator: 'CmdOrCtrl+Shift+O', click: () => send('menu:openFiles') },
+    { label: 'Add Videos to This Case…', click: () => send('menu:addVideos') },
     ...(withRecents ? [{ label: 'Open Recent', submenu: recents.length
       ? recents.map((r) => ({ label: r.name.replace(/&/g, '&&'), click: () => send('menu:openRecent', r.selection || r.folder) }))
       : [{ label: 'No recent cases', enabled: false }] }] : []),
@@ -172,9 +173,9 @@ ipcMain.handle('compact:start', (_e, ids) => {
 });
 ipcMain.handle('compact:cancel', () => { compact.cancel(); return true; });
 
-ipcMain.handle('dialog:openFiles', async () => {
+ipcMain.handle('dialog:openFiles', async (_e, adding) => {
   const r = await dialog.showOpenDialog(win, {
-    title: 'Choose video files',
+    title: adding ? 'Choose videos to add to this case' : 'Choose video files',
     properties: ['openFile', 'multiSelections'],
     filters: [{ name: 'Video', extensions: ['mp4', 'm4v', 'mov', 'mkv', 'avi', 'mts', 'm2ts', 'wmv', 'webm'] }, { name: 'All files', extensions: ['*'] }],
   });
@@ -234,6 +235,26 @@ ipcMain.handle('project:open', async (_e, target, opts = {}) => {
   }
 });
 
+// Add videos, from any folder, to the case on screen. Everything saved for the case stays as it is.
+ipcMain.handle('case:add', async (_e, id, target) => {
+  try {
+    const p = /^[a-f0-9]{8,16}$/.test(String(id)) ? store.load(id) : null;
+    if (!p) throw new Error('Open a case first.');
+    const left = [];
+    const picked = relink.describe(media.expandPaths(Array.isArray(target) ? target : [target], left));
+    const have = new Set(relink.caseFiles(p).map((f) => `${f.name}|${f.size}`));
+    const already = [], add = [];
+    for (const f of picked) { const k = `${f.name}|${f.size}`; if (have.has(k)) already.push(f.name); else { have.add(k); add.push(path.resolve(f.path)); } }
+    const leftOut = left.map((x) => ({ name: path.basename(x.path), reason: x.reason }));
+    if (!add.length) return { ok: true, project: null, already, leftOut };
+    const project = await analyzer.analyze(p.folder, { emit: (m) => send('analysis:progress', m), files: p.selection || null, add });
+    openId = project.id;
+    return { ok: true, project: analyzer.decorate(project), already, leftOut };
+  } catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
+});
+// Take a video that was added later back out of the case. The file, and any work on it, are kept.
+ipcMain.handle('case:removeAdded', (_e, id, file) => /^[a-f0-9]{8,16}$/.test(String(id)) && store.update(id, (p) => { p.added = (p.added || []).filter((x) => x !== file); }));
+
 // Recent list, "Locate…": point a case whose folder is gone at the folder's new place. Returns what to open.
 ipcMain.handle('case:locate', async (_e, id) => {
   try {
@@ -247,9 +268,13 @@ ipcMain.handle('case:locate', async (_e, id) => {
     if (!m.matched) throw new Error(`None of the ${m.total} videos in this case are in that folder (matched by file name and size).`);
     let folder = picked, selection = null;
     if (old.selection) { // a hand-picked set stays a hand-picked set
-      const want = new Set(relink.caseFiles(old).map((f) => `${f.name}|${f.size}`));
+      const added = new Set(old.added || []);
+      const sigs = (list) => new Set(list.map((f) => `${f.name}|${f.size}`));
+      const want = sigs(relink.caseFiles(old)), first = sigs(relink.caseFiles(old).filter((f) => !added.has(f.path)));
       files = files.filter((f) => want.has(`${f.name}|${f.size}`));
-      selection = files.map((f) => f.path).sort(); folder = media.commonDir(selection);
+      selection = files.filter((f) => first.has(`${f.name}|${f.size}`)).map((f) => f.path).sort();
+      if (!selection.length) throw new Error('None of the videos this case was made from are in that folder.');
+      folder = media.commonDir(selection);
     }
     if (m.matched < m.total) {
       const c = await dialog.showMessageBox(win, { type: 'warning', title: 'Some videos are missing', buttons: ['Use this folder', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,

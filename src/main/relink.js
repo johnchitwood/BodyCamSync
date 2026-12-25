@@ -32,7 +32,9 @@ function hasTranscripts(id) {
 
 function matchCount(project, files) {
   const have = new Set(files.map((f) => sig(f.name, f.size)));
-  const old = caseFiles(project);
+  // Videos added from another folder that are still there didn't move with the case, so they don't count either way.
+  const added = new Set(project.added || []);
+  const old = caseFiles(project).filter((f) => !(added.has(f.path) && !have.has(sig(f.name, f.size)) && exists(f.path)));
   return { matched: old.filter((f) => have.has(sig(f.name, f.size))).length, total: old.length };
 }
 
@@ -52,7 +54,8 @@ function findEarlierCase(targetId, files) {
   const paths = new Set(files.map((f) => f.path));
   const others = store.ids().filter((id) => id !== targetId).map((id) => [id, store.load(id)]).filter(([, p]) => p && p.folder);
   // Another case already uses these files right here: this is a different selection of them, not a move.
-  if (others.some(([, p]) => caseFiles(p).some((f) => paths.has(f.path)))) return null;
+  // (A video merely added to another case says nothing about where that case's folder is.)
+  if (others.some(([, p]) => { const added = new Set(p.added || []); return caseFiles(p).some((f) => paths.has(f.path) && !added.has(f.path)); })) return null;
   let best = null;
   for (const [id, p] of others) {
     if (declined.has(id)) continue;
@@ -80,7 +83,9 @@ function rewrite(project, newId, folder, selection, files) {
       const n = bySig.get(sig(f.name, f.size));
       if (!n) continue;
       const before = key(f), was = f.path;
+      if (n.path === was) continue;
       f.path = n.path; f.mtimeMs = n.mtimeMs;
+      if (p.added) p.added = p.added.map((x) => (x === was ? n.path : x));
       newKey.set(before, key(f));
       // A fingerprint describes the file that was read at the time. It is kept on record, but not shown as
       // the fingerprint of the file in the new place until that one has been read too.
