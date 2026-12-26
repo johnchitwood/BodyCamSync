@@ -726,7 +726,7 @@
       const ss = TR.spkStatus || {};
       if (TR.spkRun.running) {
         h += `<div class="card"><h4>Identifying speakers…</h4>${P.html('speakers')}
-          <div class="row" style="margin-top:10px"><span class="hint">You can keep watching.</span><button class="btn small" id="spk-cancel">Stop</button></div></div>`;
+          <div class="row" style="margin-top:10px"><span class="hint">The percentage waits at the start of each camera, then moves. You can keep watching.</span><button class="btn small" id="spk-cancel">Stop</button></div></div>`;
       } else if (TR.spkModel && TR.spkModel.state === 'downloading') {
         h += `<div class="card"><h4>Downloading speaker models…</h4>${P.html('spkModel')}</div>`;
       } else {

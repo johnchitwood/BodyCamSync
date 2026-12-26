@@ -39,6 +39,7 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
   start the next folder's estimate from real speeds.
 - Speakers: sherpa-onnx (pyannote segmentation + wespeaker embeddings, threshold 0.4, biased toward
   splitting a voice rather than merging two people). Runs in a child process (`src/main/diarWorker.js`).
+  If that process crashes or stops making progress it is tried once more on one thread, then reported as an error.
   Voices under 25 s of speech are grouped as "Other voices". Detected voices are suggestions, not identifications.
 - Editing is an overlay: `review.json` per case holds people, voice-to-person assignments, line edits
   (text, speaker, split, delete) and a history. The machine transcript is never modified; every edited line

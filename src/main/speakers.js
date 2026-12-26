@@ -54,24 +54,58 @@ async function downloadModels(emit) {
 // ---------- running ----------
 let current = null;
 
-function runWorker(wav, onProgress, signal) {
+// The worker reports about once per second of work, except in its silent first pass (finding speech) and at the very end
+// (grouping voices). On a slow 4-core machine the first pass takes 1/40 of the recording's length; this allows ten times that.
+const stallLimit = (dur) => 120 + dur / 4; // seconds without any sign of progress
+
+// ONNX Runtime, inside the speaker library, uses separate code (KleidiAI/SME) on Apple M4 and later chips, and that code
+// has had faults on them (microsoft/onnxruntime #28231). Turned off as a precaution; other Macs run without it anyway.
+function provider() {
+  if (process.platform !== 'darwin') return 'cpu';
+  const f = path.join(modelsDir(), 'speaker-engine.txt');
+  fs.writeFileSync(f, 'SessionConfig.mlas.disable_kleidiai=1\n');
+  return 'cpu:' + f;
+}
+
+// Always settles: with the result, or an error if the worker reports one, dies for any reason, or stops making progress.
+function runWorker(job, onProgress, signal, { stallSec = Infinity, tickMs = 1000, file = path.join(__dirname, 'diarWorker.js') } = {}) {
   return new Promise((resolve, reject) => {
     // In the packaged app the worker and the native library live outside the archive.
-    const workerPath = path.join(__dirname, 'diarWorker.js').replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+    const workerPath = file.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
     const child = fork(workerPath, [], { execPath: process.execPath, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
-    let err = '';
-    child.stderr && child.stderr.on('data', (d) => { err += d.toString(); });
-    const abort = () => { try { child.kill('SIGKILL'); } catch (_) { /* ignore */ } };
-    if (signal) signal.addEventListener('abort', abort, { once: true });
+    let err = '', settled = false, quiet = 0;
+    const finish = (fn, v) => { if (settled) return; settled = true; clearInterval(timer); signal.removeEventListener('abort', abort); try { child.kill('SIGKILL'); } catch (_) { /* gone */ } fn(v); };
+    const abort = () => finish(reject, new Error('cancelled'));
+    const engineError = (why) => Object.assign(new Error(why), { engine: true });
+    // Counted in ticks, not clock time, so a computer that slept is not taken for a stuck engine.
+    const timer = setInterval(() => { quiet += tickMs / 1000; if (quiet >= stallSec) finish(reject, engineError(`the speaker engine made no progress for ${Math.max(1, Math.round(stallSec / 60))} min`)); }, tickMs);
+    if (signal.aborted) return abort();
+    signal.addEventListener('abort', abort, { once: true });
+    child.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
     child.on('message', (m) => {
+      quiet = 0;
       if (m.progress != null) onProgress(m.progress);
-      else if (m.error) { reject(new Error(m.error.split('\n')[0])); child.kill(); }
-      else if (m.done) { resolve(m); child.kill(); }
+      else if (m.error) finish(reject, new Error(m.error.split('\n')[0]));
+      else if (m.done) finish(resolve, m);
     });
-    child.on('error', reject);
-    child.on('exit', (code) => { if (signal && signal.aborted) reject(new Error('cancelled')); else if (code) reject(new Error(err.trim().split('\n').pop() || `Speaker process exited (${code})`)); });
-    child.send({ wav, segModel: segModel(), embModel: embModel(), threshold: THRESHOLD, minClusterSec: MIN_CLUSTER_SEC });
+    child.on('error', (e) => finish(reject, e));
+    // A crash, or macOS stopping the process, ends it with a signal and no exit code ('close' comes after the last of stderr).
+    child.on('close', (code, sig) => { const last = err.trim().split('\n').pop(); finish(reject, engineError(`the speaker engine stopped unexpectedly (${sig || 'code ' + code})${last ? ': ' + last : ''}`)); });
+    child.send(job, () => { /* a failed send is followed by 'close' */ });
   });
+}
+
+// A crash or a stall gets one more try on a single thread, the plainest way the engine can run.
+async function identify(wav, dur, onProgress, signal, opts = {}) {
+  const job = { wav, segModel: segModel(), embModel: embModel(), threshold: THRESHOLD, minClusterSec: MIN_CLUSTER_SEC, provider: provider() };
+  const limits = { stallSec: stallLimit(dur), ...opts };
+  try { return await runWorker({ ...job, threads: 4 }, onProgress, signal, limits); }
+  catch (e) {
+    if (!e.engine) throw e;
+    onProgress(0);
+    try { return await runWorker({ ...job, threads: 1 }, onProgress, signal, { ...limits, stallSec: limits.stallSec * 2 }); }
+    catch (e2) { throw e2.engine ? new Error(`Tried twice: ${e.message}; then ${e2.message}`) : e2; }
+  }
 }
 
 function trackList(project) {
@@ -101,7 +135,7 @@ async function diarizeProject(projectId, emit) {
       if (cached && cached.key === trackKey(t)) { done += dur; emit({ groupId: g.id, track: t.index, state: 'done', overall: done / total, cached: true }); continue; }
       emit({ groupId: g.id, track: t.index, state: 'running', pct: 0, overall: done / total });
       try {
-        const r = await runWorker(t.wav, (p) => emit({ groupId: g.id, track: t.index, state: 'running', pct: p, overall: (done + dur * p) / total }), ac.signal);
+        const r = await identify(t.wav, dur, (p) => emit({ groupId: g.id, track: t.index, state: 'running', pct: p, overall: (done + dur * p) / total }), ac.signal);
         fs.writeFileSync(file, JSON.stringify({ key: trackKey(t), at: Date.now(), segments: r.segments, clusters: r.clusters }));
         done += dur;
         emit({ groupId: g.id, track: t.index, state: 'done', overall: done / total });
@@ -143,4 +177,4 @@ function foldSmall(sp, minSec) {
   return { segments: sp.segments.map((s) => ({ s: s.s, e: s.e, c: remap.has(s.c) ? remap.get(s.c) : -1 })), clusters };
 }
 
-module.exports = { status, downloadModels, diarizeProject, cancel, getSpeakers };
+module.exports = { status, downloadModels, diarizeProject, cancel, getSpeakers, identify };

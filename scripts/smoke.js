@@ -180,6 +180,19 @@ try {
 
   // The real thing, once, from download to results. Needs the network, so only where it is asked for.
   if (process.env.BCS_SMOKE_MODELS) {
+    // Speaker detection, in its own process as in the app, on a short recording of a real conversation
+    const speakers = require('../src/main/speakers');
+    require('../src/main/store').init(path.join(tmp, 'data é'));
+    let dl = {}; await speakers.downloadModels((m) => { dl = m; });
+    ok('speaker models download', dl.state === 'ready' && speakers.status().ready, dl.error || '');
+    const clip57 = path.join(tmp, 'talk57.wav'), talk = path.join(tmp, 'talk.wav'), steps = [], t0 = Date.now();
+    fs.writeFileSync(clip57, Buffer.from(await (await fetch('https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/0-four-speakers-zh.wav')).arrayBuffer()));
+    ff(['-stream_loop', '2', '-i', clip57, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', talk]); // long enough for each voice to count
+    let who = null, whyNot = '';
+    try { who = await speakers.identify(talk, 171, (p) => steps.push(p), new AbortController().signal); } catch (e) { whyNot = e.message; }
+    ok('voices are told apart, with progress along the way', !!who && who.segments.length > 5 && who.clusters.filter((c) => c.c >= 0).length >= 2 && steps.length > 20 && steps.every((p, i) => p > 0 && (!i || p >= steps[i - 1])),
+      who ? `${who.clusters.filter((c) => c.c >= 0).length} main voices, ${steps.length} reports, ${((Date.now() - t0) / 1000).toFixed(1)} s for 171 s of sound` : whyNot);
+
     const store = require('../src/main/store'), vision = require('../src/main/vision');
     let last = {};
     await vision.downloadModels((m) => { last = m; });
