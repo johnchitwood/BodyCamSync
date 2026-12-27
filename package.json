@@ -57,6 +57,7 @@
       "node_modules/sherpa-onnx-darwin-arm64/**",
       "node_modules/sherpa-onnx-win-x64/**",
       "src/main/diarWorker.js",
+      "src/main/diarize.js",
       "src/main/visionWorker.js",
       "src/main/visionCore.js",
       "node_modules/onnxruntime-node/**",

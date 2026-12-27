@@ -54,39 +54,19 @@ async function downloadModels(emit) {
 // ---------- running ----------
 let current = null;
 
-// The worker reports about once per second of work, except in its silent first pass (finding speech) and at the very end
-// (grouping voices). On a slow 4-core machine the first pass takes 1/40 of the recording's length; this allows ten times that.
-const stallLimit = (dur) => 120 + dur / 4; // seconds without any sign of progress
-
-// Options for ONNX Runtime, the calculating part of the speaker library. On Macs: no code made only for Apple M4 and later
-// (KleidiAI/SME), and no memory pool that asks for ever larger blocks (see `runtime`). Neither changes the results.
-function provider() {
-  if (process.platform !== 'darwin') return 'cpu';
-  const f = path.join(modelsDir(), 'speaker-engine.txt');
-  fs.writeFileSync(f, 'SessionConfig.mlas.disable_kleidiai=1\nEnableCpuMemArena=0\n');
-  return 'cpu:' + f;
-}
-
-// The program the worker runs in. On a Mac, Electron replaces the system's memory allocator, and ONNX Runtime is known to
-// be stopped by it there (SIGTRAP, or a hang) where plain Node is not: microsoft/onnxruntime #29763. So the Mac app
-// carries plain Node. Elsewhere, and if that copy is missing, Electron runs the worker as Node.
-function runtime(platform = process.platform, resources = process.resourcesPath) {
-  const node = platform === 'darwin' && resources ? path.join(resources, 'bin', 'node') : null;
-  return node && fs.existsSync(node) ? node : process.execPath;
-}
+const STALL_SEC = 300; // the worker reports every percent, which takes seconds; this long without one means it is stuck
 
 // Always settles: with the result, or an error if the worker reports one, dies for any reason, or stops making progress.
-function runWorker(job, onProgress, signal, { stallSec = Infinity, tickMs = 1000, file = path.join(__dirname, 'diarWorker.js') } = {}) {
+function runWorker(job, onProgress, signal, { stallSec = STALL_SEC, tickMs = 1000, file = path.join(__dirname, 'diarWorker.js') } = {}) {
   return new Promise((resolve, reject) => {
     // In the packaged app the worker and the native library live outside the archive.
     const workerPath = file.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
-    const child = fork(workerPath, [], { execPath: runtime(), execArgv: [], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+    const child = fork(workerPath, [], { execPath: process.execPath, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
     let err = '', settled = false, quiet = 0;
     const finish = (fn, v) => { if (settled) return; settled = true; clearInterval(timer); signal.removeEventListener('abort', abort); try { child.kill('SIGKILL'); } catch (_) { /* gone */ } fn(v); };
     const abort = () => finish(reject, new Error('cancelled'));
-    const engineError = (why) => Object.assign(new Error(why), { engine: true });
     // Counted in ticks, not clock time, so a computer that slept is not taken for a stuck engine.
-    const timer = setInterval(() => { quiet += tickMs / 1000; if (quiet >= stallSec) finish(reject, engineError(`the speaker engine made no progress for ${Math.max(1, Math.round(stallSec / 60))} min`)); }, tickMs);
+    const timer = setInterval(() => { quiet += tickMs / 1000; if (quiet >= stallSec) finish(reject, new Error(`The speaker engine made no progress for ${Math.max(1, Math.round(stallSec / 60))} min`)); }, tickMs);
     if (signal.aborted) return abort();
     signal.addEventListener('abort', abort, { once: true });
     child.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
@@ -98,23 +78,12 @@ function runWorker(job, onProgress, signal, { stallSec = Infinity, tickMs = 1000
     });
     child.on('error', (e) => finish(reject, e));
     // A crash, or macOS stopping the process, ends it with a signal and no exit code ('close' comes after the last of stderr).
-    child.on('close', (code, sig) => { const last = err.trim().split('\n').pop(); finish(reject, engineError(`the speaker engine stopped unexpectedly (${sig || 'code ' + code})${last ? ': ' + last : ''}`)); });
+    child.on('close', (code, sig) => { const last = err.trim().split('\n').pop(); finish(reject, new Error(`The speaker engine stopped unexpectedly (${sig || 'code ' + code})${last ? ': ' + last : ''}`)); });
     child.send(job, () => { /* a failed send is followed by 'close' */ });
   });
 }
 
-// A crash or a stall gets one more try on a single thread, the plainest way the engine can run.
-async function identify(wav, dur, onProgress, signal, opts = {}) {
-  const job = { wav, segModel: segModel(), embModel: embModel(), threshold: THRESHOLD, minClusterSec: MIN_CLUSTER_SEC, provider: provider() };
-  const limits = { stallSec: stallLimit(dur), ...opts };
-  try { return await runWorker({ ...job, threads: 4 }, onProgress, signal, limits); }
-  catch (e) {
-    if (!e.engine) throw e;
-    onProgress(0);
-    try { return await runWorker({ ...job, threads: 1 }, onProgress, signal, { ...limits, stallSec: limits.stallSec * 2 }); }
-    catch (e2) { throw e2.engine ? new Error(`Tried twice: ${e.message}; then ${e2.message}`) : e2; }
-  }
-}
+const identify = (wav, onProgress, signal, opts) => runWorker({ wav, segModel: segModel(), embModel: embModel(), threshold: THRESHOLD, minClusterSec: MIN_CLUSTER_SEC }, onProgress, signal, opts);
 
 function trackList(project) {
   const out = [];
@@ -143,7 +112,7 @@ async function diarizeProject(projectId, emit) {
       if (cached && cached.key === trackKey(t)) { done += dur; emit({ groupId: g.id, track: t.index, state: 'done', overall: done / total, cached: true }); continue; }
       emit({ groupId: g.id, track: t.index, state: 'running', pct: 0, overall: done / total });
       try {
-        const r = await identify(t.wav, dur, (p) => emit({ groupId: g.id, track: t.index, state: 'running', pct: p, overall: (done + dur * p) / total }), ac.signal);
+        const r = await identify(t.wav, (p) => emit({ groupId: g.id, track: t.index, state: 'running', pct: p, overall: (done + dur * p) / total }), ac.signal);
         fs.writeFileSync(file, JSON.stringify({ key: trackKey(t), at: Date.now(), segments: r.segments, clusters: r.clusters }));
         done += dur;
         emit({ groupId: g.id, track: t.index, state: 'done', overall: done / total });
@@ -185,4 +154,4 @@ function foldSmall(sp, minSec) {
   return { segments: sp.segments.map((s) => ({ s: s.s, e: s.e, c: remap.has(s.c) ? remap.get(s.c) : -1 })), clusters };
 }
 
-module.exports = { status, downloadModels, diarizeProject, cancel, getSpeakers, identify, runtime };
+module.exports = { status, downloadModels, diarizeProject, cancel, getSpeakers, identify };

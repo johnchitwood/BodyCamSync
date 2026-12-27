@@ -8,7 +8,6 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { build, Platform, Arch } = require('electron-builder');
 const base = require('../package.json').build;
-const { getMacNode } = require('./get-mac-node');
 
 const name = 'BodyCamSync Test';
 const version = `0.3.0-test.${process.env.TEST_NUMBER || 1}`;
@@ -29,7 +28,6 @@ if (require.main === module) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(config, null, 2));
   const mac = process.argv.includes('--mac');
-  if (mac) getMacNode();
   const targets = mac ? Platform.MAC.createTarget('dir', Arch.arm64) : Platform.WINDOWS.createTarget(process.argv.includes('--dir') ? 'dir' : ['nsis', 'zip'], Arch.x64);
   build({ targets, config: file, publish: 'never' }).then((f) => { console.log(f.join('\n')); if (mac) packMac(); }).catch((e) => { console.error(e); process.exit(1); });
 }
@@ -82,7 +80,7 @@ function checkMac(app) {
       if (!signed) bad.push(`${rel} is not signed`);
     } finally { fs.closeSync(fd); }
   }
-  for (const want of ['bin/whisper-cli', 'bin/node', '/ffmpeg', '/ffprobe', 'sherpa-onnx.node', 'onnxruntime_binding.node']) if (!found.some((f) => f.endsWith(want))) bad.push(`${want} is missing`);
+  for (const want of ['bin/whisper-cli', '/ffmpeg', '/ffprobe', 'sherpa-onnx.node', 'onnxruntime_binding.node']) if (!found.some((f) => f.endsWith(want))) bad.push(`${want} is missing`);
   if (bad.length) throw new Error(`The Mac app is not usable:\n  ${bad.join('\n  ')}`);
   console.log(`${found.length} programs and libraries checked: all for Apple silicon and signed`);
 }

@@ -1,9 +1,9 @@
 'use strict';
 // Runs in its own process so a problem in the native speaker library can never take the app down.
-// Input (IPC): { wav, segModel, embModel, threshold, minClusterSec, threads, provider }
+// Input (IPC): { wav, segModel, embModel, threshold, minClusterSec }
 // Output: { segments: [{ s, e, c }], clusters: [{ c, sec, n, rms }] }  (c = -1 means "other / minor voices")
 const sherpa = require('sherpa-onnx-node');
-const addon = require('sherpa-onnx-node/addon.js');
+const { diarize } = require('./diarize');
 const fs = require('fs');
 
 function readWavInt16(path) {
@@ -23,33 +23,20 @@ function readWavInt16(path) {
   throw new Error('no data chunk');
 }
 
-// Finding where anyone speaks takes about the first third of the time and reports nothing; comparing the voices is the rest.
-const FIRST_PASS = 0.35;
-let engine = null; // kept here so it isn't freed while the library is still using it in the background
-
-process.on('message', async (job) => {
+process.on('message', (job) => {
   try {
-    engine = new sherpa.OfflineSpeakerDiarization({
-      segmentation: { pyannote: { model: job.segModel }, numThreads: job.threads, debug: false, provider: job.provider },
-      embedding: { model: job.embModel, numThreads: job.threads, debug: false, provider: job.provider },
-      clustering: { numClusters: -1, threshold: job.threshold },
-      minDurationOn: 0.3,
-      minDurationOff: 0.5,
-    });
     // Decode the audio ourselves: the library's own wav reader hands back memory that Electron forbids.
     const pcm = readWavInt16(job.wav);
     const samples = new Float32Array(pcm.length);
     for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i] / 32768;
-    const wave = { samples, sampleRate: 16000 };
     let last = -1;
-    // The library's plain process() takes no progress callback, so its background version is called directly.
-    const raw = await addon.offlineSpeakerDiarizationProcessAsync(engine.handle, wave.samples, (done, total) => {
-      const p = Math.floor((100 * done) / total);
-      if (p !== last) { last = p; process.send({ progress: FIRST_PASS + (1 - FIRST_PASS) * p / 100 }); }
+    const raw = diarize(sherpa, samples, job, (f) => {
+      const p = Math.floor(100 * f);
+      if (p !== last) { last = p; process.send({ progress: p / 100 }); }
     });
 
     // total speech and loudness per voice
-    const sr = wave.sampleRate;
+    const sr = 16000;
     const stats = new Map();
     for (const s of raw) {
       const st = stats.get(s.speaker) || { sec: 0, n: 0, sq: 0, cnt: 0 };
