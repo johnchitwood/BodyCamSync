@@ -3,6 +3,7 @@
 // Input (IPC): { wav, segModel, embModel, threshold, minClusterSec }
 // Output: { segments: [{ s, e, c }], clusters: [{ c, sec, n, rms }] }  (c = -1 means "other / minor voices")
 const sherpa = require('sherpa-onnx-node');
+const { diarize } = require('./diarize');
 const fs = require('fs');
 
 function readWavInt16(path) {
@@ -24,27 +25,18 @@ function readWavInt16(path) {
 
 process.on('message', (job) => {
   try {
-    const sd = new sherpa.OfflineSpeakerDiarization({
-      segmentation: { pyannote: { model: job.segModel }, numThreads: 4, debug: false, provider: 'cpu' },
-      embedding: { model: job.embModel, numThreads: 4, debug: false, provider: 'cpu' },
-      clustering: { numClusters: -1, threshold: job.threshold },
-      minDurationOn: 0.3,
-      minDurationOff: 0.5,
-    });
     // Decode the audio ourselves: the library's own wav reader hands back memory that Electron forbids.
     const pcm = readWavInt16(job.wav);
     const samples = new Float32Array(pcm.length);
     for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i] / 32768;
-    const wave = { samples, sampleRate: 16000 };
     let last = -1;
-    const raw = sd.process(wave.samples, (done, total) => {
-      const p = Math.floor((100 * done) / total);
+    const raw = diarize(sherpa, samples, job, (f) => {
+      const p = Math.floor(100 * f);
       if (p !== last) { last = p; process.send({ progress: p / 100 }); }
-      return 0;
     });
 
     // total speech and loudness per voice
-    const sr = wave.sampleRate;
+    const sr = 16000;
     const stats = new Map();
     for (const s of raw) {
       const st = stats.get(s.speaker) || { sec: 0, n: 0, sq: 0, cnt: 0 };
