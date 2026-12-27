@@ -42,6 +42,13 @@ async function run(body, { signal = new AbortController().signal, ...opts } = {}
     assert.strictEqual(r.threads, 1);
   });
   await test('an ordinary error is passed on without a second try', () => assert.rejects(run("process.send({ error: 'no data chunk' })"), /^Error: no data chunk$/));
+  await test('the Mac app runs the engine in its own copy of Node, and others in Electron', () => {
+    const res = path.join(tmp, 'Resources'); fs.mkdirSync(path.join(res, 'bin'), { recursive: true });
+    assert.strictEqual(speakers.runtime('darwin', res), process.execPath); // copy missing
+    fs.writeFileSync(path.join(res, 'bin', 'node'), '');
+    assert.strictEqual(speakers.runtime('darwin', res), path.join(res, 'bin', 'node'));
+    assert.strictEqual(speakers.runtime('win32', res), process.execPath);
+  });
   await test('Stop works while the engine is stuck', async () => {
     const ac = new AbortController(); setTimeout(() => ac.abort(), 300);
     await assert.rejects(run('for (;;);', { signal: ac.signal, stallSec: 60 }), /^Error: cancelled$/);

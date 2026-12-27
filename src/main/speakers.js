@@ -58,13 +58,21 @@ let current = null;
 // (grouping voices). On a slow 4-core machine the first pass takes 1/40 of the recording's length; this allows ten times that.
 const stallLimit = (dur) => 120 + dur / 4; // seconds without any sign of progress
 
-// ONNX Runtime, inside the speaker library, uses separate code (KleidiAI/SME) on Apple M4 and later chips, and that code
-// has had faults on them (microsoft/onnxruntime #28231). Turned off as a precaution; other Macs run without it anyway.
+// Options for ONNX Runtime, the calculating part of the speaker library. On Macs: no code made only for Apple M4 and later
+// (KleidiAI/SME), and no memory pool that asks for ever larger blocks (see `runtime`). Neither changes the results.
 function provider() {
   if (process.platform !== 'darwin') return 'cpu';
   const f = path.join(modelsDir(), 'speaker-engine.txt');
-  fs.writeFileSync(f, 'SessionConfig.mlas.disable_kleidiai=1\n');
+  fs.writeFileSync(f, 'SessionConfig.mlas.disable_kleidiai=1\nEnableCpuMemArena=0\n');
   return 'cpu:' + f;
+}
+
+// The program the worker runs in. On a Mac, Electron replaces the system's memory allocator, and ONNX Runtime is known to
+// be stopped by it there (SIGTRAP, or a hang) where plain Node is not: microsoft/onnxruntime #29763. So the Mac app
+// carries plain Node. Elsewhere, and if that copy is missing, Electron runs the worker as Node.
+function runtime(platform = process.platform, resources = process.resourcesPath) {
+  const node = platform === 'darwin' && resources ? path.join(resources, 'bin', 'node') : null;
+  return node && fs.existsSync(node) ? node : process.execPath;
 }
 
 // Always settles: with the result, or an error if the worker reports one, dies for any reason, or stops making progress.
@@ -72,7 +80,7 @@ function runWorker(job, onProgress, signal, { stallSec = Infinity, tickMs = 1000
   return new Promise((resolve, reject) => {
     // In the packaged app the worker and the native library live outside the archive.
     const workerPath = file.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
-    const child = fork(workerPath, [], { execPath: process.execPath, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+    const child = fork(workerPath, [], { execPath: runtime(), execArgv: [], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
     let err = '', settled = false, quiet = 0;
     const finish = (fn, v) => { if (settled) return; settled = true; clearInterval(timer); signal.removeEventListener('abort', abort); try { child.kill('SIGKILL'); } catch (_) { /* gone */ } fn(v); };
     const abort = () => finish(reject, new Error('cancelled'));
@@ -177,4 +185,4 @@ function foldSmall(sp, minSec) {
   return { segments: sp.segments.map((s) => ({ s: s.s, e: s.e, c: remap.has(s.c) ? remap.get(s.c) : -1 })), clusters };
 }
 
-module.exports = { status, downloadModels, diarizeProject, cancel, getSpeakers, identify };
+module.exports = { status, downloadModels, diarizeProject, cancel, getSpeakers, identify, runtime };
