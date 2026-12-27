@@ -6,6 +6,7 @@ const path = require('path');
 const https = require('https');
 const store = require('./store');
 const casework = require('./casework');
+const { caseQueue } = require('./caseQueue');
 
 const MODEL_NAME = 'ggml-large-v3-turbo-q5_0.bin';
 const MODEL_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/' + MODEL_NAME;
@@ -153,8 +154,6 @@ function clean(segs) {
 }
 
 // ---------- running ----------
-let current = null; // { ac, child }
-
 // whisper.cpp logs "whisper_backend_init_gpu: using <device> backend" when it picks a graphics card,
 // and "no GPU found" when it falls back to the processor by itself.
 function deviceFromLog(log, gpu) {
@@ -256,44 +255,39 @@ function newKey(old, segments, t, lang = 'en') {
 }
 
 // redo: also make transcripts again that an older version left lines out of
-async function transcribeProject(projectId, emit, { redo = false } = {}) {
-  if (current) return;
+async function run(projectId, emit, { redo = false }, signal) {
   const project = store.load(projectId);
   if (!project) return;
-  const ac = new AbortController();
-  current = { ac };
   const list = trackList(project);
   const { langs } = casework.load(projectId);
   const totalDur = list.reduce((a, { g }) => a + (g.files[0].duration || 0), 0) || 1;
   let doneDur = 0;
-  try {
-    for (const { g, t } of list) {
-      if (ac.signal.aborted) break;
-      const lang = langOf(langs, g, t);
-      const file = cachePath(projectId, g, t, lang);
-      const dur = g.files[0].duration || 0;
-      let cached = null;
-      try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { /* none */ }
-      if (isCurrent(cached, t, lang) && !(redo && isIncomplete(cached))) { doneDur += dur; emit({ groupId: g.id, track: t.index, state: 'done', overall: doneDur / totalDur, cached: true }); continue; }
-      emit({ groupId: g.id, track: t.index, state: 'running', pct: 0, overall: doneDur / totalDur });
-      try {
-        let device = null;
-        const json = await transcribeWav(t.wav, lang, (p) => emit({ groupId: g.id, track: t.index, state: 'running', pct: p, overall: (doneDur + dur * p) / totalDur, device }), ac.signal, (d) => { device = d; });
-        const { segments, omitted, dropped } = clean(parseWhisperJson(json));
-        fs.writeFileSync(file, JSON.stringify({ key: newKey(cached, segments, t, lang), model: MODEL_NAME, lang, heard: (json.result && json.result.language) || null, at: Date.now(), device: device && device.name, dropped, omitted, segments }));
-        doneDur += dur;
-        emit({ groupId: g.id, track: t.index, state: 'done', overall: doneDur / totalDur, device });
-      } catch (e) {
-        if (e.message === 'cancelled') { emit({ groupId: g.id, track: t.index, state: 'cancelled' }); break; }
-        emit({ groupId: g.id, track: t.index, state: 'error', error: e.message });
-        break;
-      }
+  for (const { g, t } of list) {
+    if (signal.aborted) break;
+    const lang = langOf(langs, g, t);
+    const file = cachePath(projectId, g, t, lang);
+    const dur = g.files[0].duration || 0;
+    let cached = null;
+    try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { /* none */ }
+    if (isCurrent(cached, t, lang) && !(redo && isIncomplete(cached))) { doneDur += dur; emit({ groupId: g.id, track: t.index, state: 'done', overall: doneDur / totalDur, cached: true }); continue; }
+    emit({ groupId: g.id, track: t.index, state: 'running', pct: 0, overall: doneDur / totalDur });
+    try {
+      let device = null;
+      const json = await transcribeWav(t.wav, lang, (p) => emit({ groupId: g.id, track: t.index, state: 'running', pct: p, overall: (doneDur + dur * p) / totalDur, device }), signal, (d) => { device = d; });
+      const { segments, omitted, dropped } = clean(parseWhisperJson(json));
+      fs.writeFileSync(file, JSON.stringify({ key: newKey(cached, segments, t, lang), model: MODEL_NAME, lang, heard: (json.result && json.result.language) || null, at: Date.now(), device: device && device.name, dropped, omitted, segments }));
+      doneDur += dur;
+      emit({ groupId: g.id, track: t.index, state: 'done', overall: doneDur / totalDur, device });
+    } catch (e) {
+      if (e.message === 'cancelled') break;
+      emit({ groupId: g.id, track: t.index, state: 'error', error: e.message });
+      break;
     }
-  } finally { current = null; }
-  emit({ state: 'finished', overall: 1 });
+  }
 }
 
-function cancel() { if (current) current.ac.abort(); }
+const queue = caseQueue(run);
+const transcribeProject = queue.start, cancel = queue.cancel;
 
 function getTranscripts(projectId) {
   const project = store.load(projectId);
@@ -308,7 +302,7 @@ function getTranscripts(projectId) {
     } catch (_) { /* not transcribed yet */ }
   }
   const audioMinutes = Math.round(trackList(project).reduce((a, { g }) => a + (g.files[0].duration || 0), 0) / 60);
-  return { tracks, expected: trackList(project).length, audioMinutes, running: !!current };
+  return { tracks, expected: trackList(project).length, audioMinutes, running: queue.busy(projectId) };
 }
 
 module.exports = { editKey, clean, newKey, deviceFromLog, status, downloadModels, transcribeProject, cancel, getTranscripts };
