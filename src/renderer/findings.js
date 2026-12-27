@@ -78,7 +78,7 @@
       case 'between': return { title: `${len} between two recordings`, note: `Camera ${cam(g.prevId).letter} and camera ${c.letter} have the same officer name and camera type.` };
       case 'notrack': return { title: 'No sound track in this video', note: '' };
       case 'unreadable': return { title: 'Sound track could not be read', note: 'The file has sound the app cannot decode, so it was not checked.' };
-      case 'unchecked': return { title: `Sound not checked${mic}`, note: 'The prepared audio could not be read. Re-analyze the case in the Sync tab.' };
+      case 'unchecked': return { title: `Sound not checked${mic}`, note: 'The prepared audio could not be read. Re-analyze the case under Case setup, Sync.' };
       default: break;
     }
     if (g.whole) return { title: `Silent for the whole recording${mic}`, note: '' };
@@ -206,7 +206,7 @@
       const opts = (sel) => ev.map((e, i) => `<option value="${e.id}" ${e.id === sel.id ? 'selected' : ''}>${i + 1}. ${esc(e.label)}, ${hms(e.T)}</option>`).join('');
       h += `<div class="an-measure"><div class="hint">Time between</div><select class="select" id="an-from" aria-label="First event">${opts(from)}</select><select class="select" id="an-to" aria-label="Second event">${opts(to)}</select>
         <div class="an-big">${span(from, to)}</div><div class="hint">hours : minutes : seconds</div>
-        ${crossLoose(from, to) ? '<div class="hint" style="color:var(--warn);margin-top:6px">These events are on different cameras, and one was not firmly matched by sound. Check the Sync tab before relying on this time.</div>' : ''}</div>`;
+        ${crossLoose(from, to) ? '<div class="hint" style="color:var(--warn);margin-top:6px">These events are on different cameras, and one was not firmly matched by sound. Check the alignment under Case setup, Sync, before relying on this time.</div>' : ''}</div>`;
     }
     if (!ev.length) h += `<div class="hint">No events yet.</div>`;
     ev.forEach((e, i) => {

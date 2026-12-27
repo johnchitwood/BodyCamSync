@@ -16,7 +16,7 @@
   const count = (r, s) => r.results.filter((x) => x.status === s).length;
 
   function html(hashing) {
-    if (run) return `<div class="card"><h4>Re-checking…</h4><div class="progress"><div style="width:${Math.round(run.overall * 100)}%"></div></div><div class="row" style="margin-top:10px"><span class="hint">${Math.round(run.overall * 100)}% · ${esc(run.name || '')}</span><button class="btn small" id="vf-stop">Stop</button></div></div>`;
+    if (run && run.id === C().S.project.id) return `<div class="card"><h4>Re-checking…</h4><div class="progress"><div style="width:${Math.round(run.overall * 100)}%"></div></div><div class="row" style="margin-top:10px"><span class="hint">${Math.round(run.overall * 100)}% · ${esc(run.name || '')}</span><button class="btn small" id="vf-stop">Stop</button></div></div>`;
     const r = last();
     let h = '<div class="card">';
     if (r) {
@@ -25,7 +25,7 @@
         : `<p>${count(r, 'match')} file${count(r, 'match') === 1 ? '' : 's'} matched on ${when(r.finishedAt)}.${count(r, 'new') ? ` ${count(r, 'new')} had no earlier fingerprint, so one was recorded.` : ''}</p>`;
     } else h += '<p>Reads every file again and compares it with the first fingerprint recorded for it.</p>';
     if (err) h += `<p class="hint nt-warn">${esc(err)}</p>`;
-    return h + `<div class="row"><button class="btn small" id="vf-go" ${hashing ? 'disabled' : ''}>${r ? 'Re-check again' : 'Re-check originals'}</button>${r ? '<button class="btn small ghost" id="vf-doc">Report to Word…</button>' : '<span></span>'}</div></div>`;
+    return h + `<div class="row"><button class="btn small" id="vf-go" ${hashing || run ? 'disabled' : ''}>${r ? 'Re-check again' : 'Re-check originals'}</button>${r ? '<button class="btn small ghost" id="vf-doc">Report to Word…</button>' : '<span></span>'}</div></div>`;
   }
   function bind(p) {
     const on = (s, fn) => { const e = p.querySelector(s); if (e) e.onclick = fn; };
@@ -33,7 +33,7 @@
   }
   async function start() {
     const S = C().S, id = S.project.id;
-    run = { overall: 0 }; err = ''; C().renderPanel();
+    run = { overall: 0, id }; err = ''; C().renderPanel();
     await bcs.invoke('verify:start', id);
     run = null;
     if (S.project && S.project.id === id) { await NT().load(); C().renderPanel(); }

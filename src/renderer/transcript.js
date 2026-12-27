@@ -20,7 +20,7 @@
     lines: [], vis: [], q: '', hideRepeats: true, off: new Set(), follow: true, showDeleted: false, showFlagged: true, flagged: 0, leftOut: 0, peopleOpen: false,
     running: false, progress: {}, overall: 0, model: null, error: '',
     spkRun: { running: false, overall: 0, progress: {} }, spkModel: null, spkError: '',
-    editing: null, _now: -1, lastScroll: 0, matchCount: 0, sel: new Set(), lastSelIdx: null, _batch: null,
+    editing: null, draft: null, _now: -1, lastScroll: 0, matchCount: 0, sel: new Set(), lastSelIdx: null, _batch: null,
   };
 
   // ---------- helpers ----------
@@ -29,6 +29,8 @@
   const ekey = (t) => gkey(t.groupId, t.track) + (t.lang && t.lang !== 'en' ? '@' + t.lang : '');
   const lineT = (l) => l.cam.start + l.local;
   const markRe = (q) => new RegExp('(' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig');
+  // Work goes on for a case that is no longer on screen; its messages are not about this one.
+  const isOpen = (m) => { const p = C().S.project; return !!p && (!m.projectId || m.projectId === p.id); };
   const newId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 
   const personById = (id) => TR.review.people.find((p) => p.id === id) || null;
@@ -92,7 +94,10 @@
   function reset() {
     const S = C().S;
     TR.sel.clear(); TR.lastSelIdx = null;
-    TR.off.clear(); TR.q = ''; TR.progress = {}; TR.running = false; TR.error = ''; TR.editing = null; TR._now = -1;
+    if (TR.caseId && dirty()) unfinished.set(TR.caseId, TR.draft); // a correction not yet saved waits for the case to be opened again
+    TR.caseId = S.project ? S.project.id : null;
+    TR.off.clear(); TR.q = ''; TR.progress = {}; TR.running = false; TR.error = ''; endEdit(); TR._now = -1;
+    P.stop('transcript'); P.stop('speakers'); TR.data = { tracks: [] }; TR.lines = []; TR.allLines = []; TR.vis = [];
     TR.spkRun = { running: false, overall: 0, progress: {} }; TR.spkError = ''; TR.review = emptyReview(); TR.spk = {}; TR.stale.clear();
     virtuals.clear(); closeMenu();
     S.tr = TR;
@@ -101,18 +106,22 @@
   async function load() {
     const S = C().S;
     if (!S.project) return;
-    TR.status = await bcs.invoke('transcript:status');
-    TR.data = await bcs.invoke('transcript:get', S.project.id);
-    TR.spkStatus = await bcs.invoke('speakers:status');
-    TR.spk = await bcs.invoke('speakers:get', S.project.id);
-    TR.review = Object.assign(emptyReview(), await bcs.invoke('review:get', S.project.id));
-    const rec = TR.review.recovered; delete TR.review.recovered;
+    const id = S.project.id;
+    await flush(); // recordings finish while the reviewer is working: save the latest edit before reading the edits back
+    const [status, data, spkStatus, spk, saved] = await Promise.all([bcs.invoke('transcript:status'), bcs.invoke('transcript:get', id), bcs.invoke('speakers:status', id), bcs.invoke('speakers:get', id), bcs.invoke('review:get', id)]);
+    if (!S.project || S.project.id !== id) return; // another case was opened meanwhile
+    Object.assign(TR, { status, data, spkStatus, spk });
+    let rec = null;
+    if (!pending) { TR.review = Object.assign(emptyReview(), saved); rec = TR.review.recovered; delete TR.review.recovered; } // else: edited just now, and newer than what was read
     if (rec) C().toast(rec === 'copy' ? 'The saved corrections for this case were damaged. The most recent good copy was restored; check your last few edits.' : 'The saved corrections for this case were damaged and no good copy was found. The damaged file was kept.', 15000);
     TR.leftOut = TR.data.tracks.reduce((a, t) => a + (t.leftOut || 0), 0);
     TR.running = !!TR.data.running || TR.running;
+    TR.spkRun.running = !!spkStatus.running || TR.spkRun.running;
     TR.stale.clear();
     for (const t of TR.data.tracks) { const gk = ekey(t); const b = TR.review.base[gk]; if (b && t.key && b !== t.key) TR.stale.add(gk); }
     buildLines();
+    if (unfinished.has(id) && !TR.editing) { TR.draft = unfinished.get(id); TR.editing = TR.draft.key; unfinished.delete(id); }
+    checkDraft();
   }
 
   // ---------- building the visible list ----------
@@ -171,6 +180,7 @@
     for (const g of groups) {
       let rep = g[0];
       for (const x of g) if (rep.flag && !x.flag) rep = x; else if (!!x.flag === !!rep.flag && x.conf * x.text.length > rep.conf * rep.text.length * 1.15) rep = x;
+      rep = g.find((x) => TR.editing === editKeyOf(x)) || rep; // a line being corrected stays in sight
       rep.alts = g.filter((x) => x !== rep);
       kept.push(rep);
     }
@@ -181,7 +191,7 @@
     kept.forEach((l) => { l.n = l.deleted ? null : ++num; });
     TR.flagged = kept.filter((l) => l.flag).length;
     TR.flaggedHidden = TR.showFlagged ? 0 : TR.flagged;
-    TR.lines = TR.showFlagged ? kept : kept.filter((l) => !l.flag);
+    TR.lines = TR.showFlagged ? kept : kept.filter((l) => !l.flag || TR.editing === editKeyOf(l));
     if (window.BCS.captions) setTimeout(() => window.BCS.captions.update(), 0); // on-screen captions follow edits
   }
 
@@ -194,11 +204,12 @@
     const editing = TR.editing === l.key + (l.part != null ? '#' + l.part : '');
     let body;
     if (editing) {
-      body = `<textarea class="tl-edit" rows="3" spellcheck="true">${esc(l.text)}</textarea>
+      body = `<textarea class="tl-edit" rows="3" spellcheck="true">${esc(TR.draft ? TR.draft.text : l.text)}</textarea>
         <div class="tl-edit-bar"><button class="btn small primary" data-act="save">Save</button><button class="btn small ghost" data-act="cancel">Cancel</button><span class="grow"></span>
         <button class="btn small ghost" data-act="split" title="Split into two lines at the cursor">Split here</button>
         <button class="btn small ghost" data-act="delete">${l.deleted ? 'Restore' : 'Delete'}</button>
-        ${l.edited && !l.split ? '<button class="btn small ghost" data-act="revert" title="Go back to the machine text">Revert</button>' : ''}${l.split ? '<button class="btn small ghost" data-act="unsplit" title="Rejoin the split line">Unsplit</button>' : ''}</div>`;
+        ${l.edited && !l.split ? '<button class="btn small ghost" data-act="revert" title="Go back to the machine text">Revert</button>' : ''}${l.split ? '<button class="btn small ghost" data-act="unsplit" title="Rejoin the split line">Unsplit</button>' : ''}</div>
+        <div class="tl-edit-keys"><button class="linkbtn" data-act="replay">Hear it again</button> ${window.BCS_KEYS.mod}J<button class="linkbtn" data-act="toggle">Play / pause</button> ${window.BCS_KEYS.mod}K</div>`;
     } else {
       const words = (l.w && l.w.length ? l.w : [[l.text, 1]]).map(([w, p]) => {
         let h = esc(w);
@@ -222,7 +233,7 @@
 
   function visibleLines() {
     const q = TR.q.trim().toLowerCase();
-    return TR.lines.filter((l) => !TR.off.has(l.camId) && (!q || l.text.toLowerCase().includes(q) || displayName(l.person).toLowerCase().includes(q)));
+    return TR.lines.filter((l) => TR.editing === editKeyOf(l) || !TR.off.has(l.camId) && (!q || l.text.toLowerCase().includes(q) || displayName(l.person).toLowerCase().includes(q)));
   }
 
   function fillList() {
@@ -237,7 +248,11 @@
     if (cnt && TR.flaggedHidden) cnt.textContent += ` · ${TR.flaggedHidden} possible-noise line${TR.flaggedHidden === 1 ? '' : 's'} hidden`;
     S.timeline && S.timeline.setMarks(TR.q ? vis.map(lineT) : []);
     TR._now = -2; markNow(true);
-    const ta = $('.tl-edit', box); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); autosize(ta); }
+    const ta = $('.tl-edit', box); if (ta) {
+      autosize(ta);
+      const f = document.activeElement;
+      if (!f || !/^(INPUT|SELECT|TEXTAREA)$/.test(f.tagName)) { const at = TR.draft ? TR.draft.at : ta.value.length; ta.focus({ preventScroll: true }); ta.setSelectionRange(at, at); }
+    }
   }
   const autosize = (ta) => { ta.style.height = 'auto'; ta.style.height = Math.min(220, ta.scrollHeight + 2) + 'px'; };
 
@@ -346,7 +361,7 @@
   // changes have been made since, or another case is open, say so instead of undoing something else.
   function undoLast(target) {
     const log = TR.review.log;
-    const undoable = (x) => x.kind === 'voice' || x.kind === 'merge' && x.snap || (x.prev !== undefined && x.key);
+    const undoable = (x) => x.kind === 'voice' || (x.kind === 'merge' || x.kind === 'remove') && x.snap || x.kind === 'notsame' || (x.prev !== undefined && x.key);
     let i = log.length - 1;
     while (i >= 0 && !undoable(log[i])) i--;
     if (i < 0) { C().toast('Nothing to undo'); return false; }
@@ -360,12 +375,13 @@
     for (let j = group.length - 1; j >= 0; j--) {
       const x = group[j];
       log.splice(log.indexOf(x), 1);
-      if (x.kind === 'merge') {
+      if (x.kind === 'notsame') TR.review.dismissed = TR.review.dismissed.filter((k) => k !== x.pair);
+      else if (x.snap) { // people merged, or a person removed
         const sn = x.snap;
         if (!TR.review.people.some((p) => p.id === sn.person.id)) TR.review.people.splice(Math.min(sn.at, TR.review.people.length), 0, sn.person);
         for (const [gk, c] of sn.clusters) if (TR.review.clusters[gk]) TR.review.clusters[gk][c] = sn.person.id;
         for (const [key, ed] of sn.lines) TR.review.lines[key] = ed;
-        for (const key of sn.faces || []) if (TR.review.faces.yes[key]) TR.review.faces.yes[key] = sn.person.id;
+        for (const key of sn.faces || []) if (x.kind === 'remove' || TR.review.faces.yes[key]) TR.review.faces.yes[key] = sn.person.id;
       } else if (x.kind === 'voice') TR.review.clusters[x.gk] = JSON.parse(x.prevClusters);
       else if (x.prev === null) delete TR.review.lines[x.key];
       else TR.review.lines[x.key] = x.prev;
@@ -559,7 +575,12 @@
     const mark = TR.review.log[TR.review.log.length - 1];
     C().toast(pa && pb && pa.id !== pb.id ? `Merged “${pb.name}” into “${pa.name}”` : 'Matched', 8000, mark ? { label: 'Undo', fn: () => undoLast(mark) } : undefined);
   }
-  function dismissMatch(s) { TR.review.dismissed.push(s.k); persist(); fillPeople(); }
+  function dismissMatch(s) {
+    const A = nodeLabel(s.a), B = nodeLabel(s.b), entry = { at: Date.now(), kind: 'notsame', key: '', t: 0, cam: '', from: '', to: `${A.text} (${A.cam}) and ${B.text} (${B.cam})`, pair: s.k };
+    TR.review.dismissed.push(s.k); TR.review.log.push(entry);
+    persist(); fillPeople();
+    C().toast('Marked as not the same person', 8000, { label: 'Undo', fn: () => undoLast(entry) });
+  }
   function hearMatch(s) {
     const S = C().S, l = s.example; if (!l) return;
     S.engine.seek(Math.max(0, lineT(l) - 1), { precise: true });
@@ -659,16 +680,24 @@
     if (!p) { p = { id: newId(), name, color: PALETTE[TR.review.people.length % PALETTE.length] }; TR.review.people.push(p); persist(); }
     return p;
   }
+  // Everything that carries this person's name, so that taking it away can be undone.
+  function snapPerson(id) {
+    const R = TR.review, at = R.people.findIndex((p) => p.id === id), yes = (R.faces || {}).yes || {};
+    return {
+      person: JSON.parse(JSON.stringify(R.people[at])), at,
+      clusters: Object.keys(R.clusters).flatMap((gk) => Object.keys(R.clusters[gk]).filter((c) => R.clusters[gk][c] === id).map((c) => [gk, c])),
+      lines: Object.entries(R.lines).filter(([, ed]) => ed.person === id || (ed.parts || []).some((p) => p.person === id)).map(([key, ed]) => [key, JSON.parse(JSON.stringify(ed))]),
+      faces: Object.keys(yes).filter((k) => yes[k] === id),
+    };
+  }
   function mergePeople(fromId, intoId) {
     const from = personById(fromId), into = personById(intoId); if (!from || !into || fromId === intoId) return;
-    const snap = { person: JSON.parse(JSON.stringify(from)), at: TR.review.people.findIndex((p) => p.id === fromId), clusters: [], lines: [] };
-    for (const gk of Object.keys(TR.review.clusters)) for (const c of Object.keys(TR.review.clusters[gk])) if (TR.review.clusters[gk][c] === fromId) { snap.clusters.push([gk, c]); TR.review.clusters[gk][c] = intoId; }
-    for (const [key, ed] of Object.entries(TR.review.lines)) {
-      if (ed.person === fromId || (ed.parts && ed.parts.some((p) => p.person === fromId))) snap.lines.push([key, JSON.parse(JSON.stringify(ed))]);
+    const snap = snapPerson(fromId);
+    for (const [gk, c] of snap.clusters) TR.review.clusters[gk][c] = intoId;
+    for (const ed of Object.values(TR.review.lines)) {
       if (ed.person === fromId) ed.person = intoId; if (ed.parts) ed.parts.forEach((p) => { if (p.person === fromId) p.person = intoId; });
     }
-    const F = TR.review.faces;
-    if (F) { snap.faces = Object.keys(F.yes).filter((k) => F.yes[k] === fromId); for (const k of snap.faces) F.yes[k] = intoId; }
+    for (const k of snap.faces) TR.review.faces.yes[k] = intoId;
     TR.review.people = TR.review.people.filter((p) => p.id !== fromId);
     const entry = { at: Date.now(), kind: 'merge', key: '', t: 0, cam: '', from: from.name, to: into.name, snap, batch: TR._batch || undefined };
     TR.review.log.push(entry);
@@ -677,11 +706,15 @@
   }
   function removePerson(id) {
     const p = personById(id); if (!p) return;
+    const snap = snapPerson(id), n = TR.lines.filter((l) => l.person && l.person.id === id).length;
     for (const gk of Object.keys(TR.review.clusters)) for (const c of Object.keys(TR.review.clusters[gk])) if (TR.review.clusters[gk][c] === id) delete TR.review.clusters[gk][c];
     for (const ed of Object.values(TR.review.lines)) { if (ed.person === id) delete ed.person; if (ed.parts) ed.parts.forEach((q) => { if (q.person === id) delete q.person; }); }
     const F = TR.review.faces; if (F) for (const k of Object.keys(F.yes)) if (F.yes[k] === id) delete F.yes[k];
     TR.review.people = TR.review.people.filter((x) => x.id !== id);
+    const lines = `${n} line${n === 1 ? '' : 's'}`, entry = { at: Date.now(), kind: 'remove', key: '', t: 0, cam: '', from: p.name, to: `Name taken off ${lines}`, snap };
+    TR.review.log.push(entry);
     persist(); afterChange();
+    C().toast(`Removed “${p.name}” from ${lines}`, 10000, { label: 'Undo', fn: () => undoLast(entry) });
   }
   function hearVoice(gk, c) {
     const S = C().S;
@@ -739,16 +772,34 @@
     el.innerHTML = h;
     const bind = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
     bind('#tr-dl', () => { TR.model = { state: 'downloading', pct: 0 }; P.start('model'); bcs.invoke('transcript:downloadModel'); fillStatus(); });
-    bind('#tr-go', () => { TR.error = ''; TR.running = true; TR.progress = {}; TR.overall = 0; P.start('transcript'); bcs.invoke('transcript:start', C().S.project.id); fillStatus(); });
-    bind('#tr-redo', async () => { await flush(); TR.error = ''; TR.running = true; TR.progress = {}; TR.overall = 0; P.start('transcript'); bcs.invoke('transcript:start', C().S.project.id, { redo: true }); fillStatus(); });
-    bind('#tr-cancel', () => bcs.invoke('transcript:cancel'));
+    bind('#tr-go', () => startTranscript());
+    bind('#tr-redo', async () => { await flush(); startTranscript({ redo: true }); });
+    bind('#tr-cancel', () => bcs.invoke('transcript:cancel', C().S.project.id));
     bind('#spk-go', startSpeakers);
-    bind('#spk-cancel', () => bcs.invoke('speakers:cancel'));
+    bind('#spk-cancel', () => bcs.invoke('speakers:cancel', C().S.project.id));
+  }
+
+  async function startTranscript(opts) {
+    const { id } = C().S.project;
+    Object.assign(TR, { error: '', running: true, progress: {}, overall: 0 });
+    P.start('transcript'); fillStatus();
+    if (await bcs.invoke('transcript:start', id, opts) || !isOpen({ projectId: id })) return;
+    TR.running = false; P.stop('transcript'); fillStatus();
+    C().toast('Another case is still being transcribed. Start this one when that has finished.', 8000);
   }
 
   function startSpeakers() {
     TR.spkError = '';
-    const run = () => { TR.spkRun = { running: true, overall: 0, progress: {} }; P.start('speakers'); bcs.invoke('speakers:start', C().S.project.id); fillStatus(); };
+    const { id } = C().S.project;
+    const run = () => {
+      if (!isOpen({ projectId: id })) return;
+      TR.spkRun = { running: true, overall: 0, progress: {} }; P.start('speakers'); fillStatus();
+      bcs.invoke('speakers:start', id).then((ok) => {
+        if (ok || !isOpen({ projectId: id })) return;
+        TR.spkRun.running = false; P.stop('speakers'); fillStatus();
+        C().toast('Speakers are still being identified for another case. Start this one when that has finished.', 8000);
+      });
+    };
     if (TR.spkStatus && TR.spkStatus.ready) return run();
     TR.spkModel = { state: 'downloading', pct: 0 };
     P.start('spkModel');
@@ -775,6 +826,8 @@
     if (TR.flaggedHidden) out.push(`NOT INCLUDED: ${TR.flaggedHidden} line(s) that may be noise were hidden when this was exported.`);
     if (TR.leftOut) out.push(`NOT INCLUDED: an earlier version of the app left out up to ${TR.leftOut} line(s) that looked like noise. Transcribe again to see them.`);
     if ((S.project.skipped || []).length) out.push(`NOT INCLUDED: items in the case folder that could not be opened: ${S.project.skipped.map((x) => x.name).join('; ')}`);
+    const unheard = S.project.groups.flatMap((g) => (g.skippedAudio || []).map((a) => `${a.friendly} in ${a.file}`));
+    if (unheard.length) out.push(`NOT INCLUDED: sound tracks this app could not read: ${unheard.join('; ')}`);
     out.push('');
     for (const l of TR.lines) {
       if (l.deleted) continue;
@@ -852,7 +905,7 @@
       ${rows.map((r) => `<div class="lg-row"><span>${C().ctab(r.cam, true)} ${esc(r.cam.shortLabel)}<em> ${esc(r.tk.friendly)}</em>${heard(r)}</span><select data-gk="${r.gk}" ${TR.running ? 'disabled' : ''}>${opts(r.lang)}</select></div>`).join('')}</div>` : ''}`;
     $('#lg-btn').onclick = () => { TR.langOpen = !TR.langOpen; fillLangs(); };
     $$('select[data-gk]', box).forEach((s) => { s.onchange = async () => {
-      TR.editing = null; TR.sel.clear();
+      TR.sel.clear();
       await window.BCS.notes.setLangs({ ...(window.BCS.notes.N.langs || {}), [s.dataset.gk]: s.value });
       await load(); C().renderPanel();
     }; });
@@ -863,7 +916,7 @@
     const log = TR.review.log.filter((e) => e.kind !== 'person').slice(-60).reverse();
     if (!log.length) return '<div class="hint">No edits yet.</div>';
     const when = (t) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-    const label = { text: 'Edited text', speaker: 'Changed speaker', voice: 'Named a voice', delete: 'Deleted line', restore: 'Restored line', split: 'Split line', unsplit: 'Rejoined line', revert: 'Reverted to machine text', merge: 'Merged people', face: 'Reviewed a face' };
+    const label = { text: 'Edited text', speaker: 'Changed speaker', voice: 'Named a voice', delete: 'Deleted line', restore: 'Restored line', split: 'Split line', unsplit: 'Rejoined line', revert: 'Reverted to machine text', merge: 'Merged people', remove: 'Removed a person', notsame: 'Marked as not the same person', face: 'Reviewed a face' };
     return log.map((e) => `<div class="hl"><div class="hl-top"><b>${label[e.kind] || e.kind}</b><span>${when(e.at)}</span></div>${e.t ? `<div class="hint">${C().hms(e.t)} · ${esc(e.cam)}</div>` : ''}${e.from || e.to ? `<div class="hl-diff">${e.from ? `<s>${esc(e.from).slice(0, 140)}</s>` : ''}${e.to ? `<span>${esc(e.to).slice(0, 140)}</span>` : ''}</div>` : ''}</div>`).join('');
   }
 
@@ -917,13 +970,15 @@
         const a = act.dataset.act;
         if (a === 'speaker') return openMenu(l, act);
         if (a === 'edit') return startEdit(l);
+        if (a === 'replay') return replay(l);
+        if (a === 'toggle') return C().S.engine.toggle();
         const ta = $('.tl-edit', row);
         if (a === 'save') { finishEdit(l, ta.value); return; }
         if (a === 'cancel') { cancelEdit(); return; }
-        if (a === 'split') { const idx = ta.selectionStart; const text = ta.value; if (splitLine(l, text, idx)) TR.editing = null; return; }
-        if (a === 'delete') { TR.editing = null; deleteLine(l); return; }
-        if (a === 'revert') { TR.editing = null; revertLine(l); return; }
-        if (a === 'unsplit') { TR.editing = null; unsplit(l); return; }
+        if (a === 'split') { const idx = ta.selectionStart; const text = ta.value; if (splitLine(l, text, idx)) { endEdit(); afterChange(); } return; }
+        if (a === 'delete') { endEdit(); deleteLine(l); return; }
+        if (a === 'revert') { endEdit(); revertLine(l); return; }
+        if (a === 'unsplit') { endEdit(); unsplit(l); return; }
         return;
       }
       if (e.target.closest('.tl-edit')) return;
@@ -936,25 +991,61 @@
       const row = ta.closest('.tl'); const l = TR.vis[parseInt(row.dataset.i, 10)];
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); finishEdit(l, ta.value); }
       else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
+      else if ((e.metaKey || e.ctrlKey) && !e.altKey && /^[jk]$/i.test(e.key)) { e.preventDefault(); if (/j/i.test(e.key)) replay(l); else C().S.engine.toggle(); }
       e.stopPropagation();
     };
-    list.oninput = (e) => { if (e.target.classList.contains('tl-edit')) autosize(e.target); };
+    // kept as it is typed, so a redraw of the list or another tab never loses it
+    const keep = (e) => { const ta = e.target; if (TR.draft && ta.classList && ta.classList.contains('tl-edit')) { TR.draft.text = ta.value; TR.draft.at = ta.selectionStart; } };
+    list.oninput = (e) => { keep(e); if (e.target.classList.contains('tl-edit')) autosize(e.target); };
+    list.onkeyup = keep; list.onmouseup = keep;
+    // the buttons under the text don't take the cursor out of it
+    list.onmousedown = (e) => { if (e.target.closest('.tl-edit-bar, .tl-edit-keys')) e.preventDefault(); };
     $('#panel').onwheel = () => { TR.lastScroll = Date.now(); };
   }
 
-  function startEdit(l) { TR.editing = editKeyOf(l); const keep = TR.q; fillList(); TR.q = keep; }
-  function cancelEdit() { TR.editing = null; fillList(); }
-  function finishEdit(l, text) { TR.editing = null; const before = TR.review.log.length; saveText(l, text); if (TR.review.log.length === before) fillList(); }
+  // ---------- the correction being typed ----------
+  const unfinished = new Map(); // case -> draft, for a case that was left in the middle of a correction
+  const dirty = () => !!TR.draft && TR.draft.text !== TR.draft.was;
+  function endEdit() { TR.editing = null; TR.draft = null; }
+  function startEdit(l) {
+    const key = editKeyOf(l);
+    if (TR.editing && TR.editing !== key && dirty() && TR.allLines.some((x) => editKeyOf(x) === TR.editing)) {
+      const row = $('#tr-list .tl.editing');
+      if (row) { row.scrollIntoView({ block: 'center' }); $('.tl-edit', row).focus(); }
+      C().toast('Save or cancel this correction before you start another.');
+      return;
+    }
+    TR.editing = key; TR.draft = { key, was: l.text, text: l.text, at: l.text.length };
+    fillList();
+  }
+  // The line under a correction can change or go away when its transcript is made again. Never put the words on another line.
+  function checkDraft() {
+    if (!TR.draft) return;
+    const l = TR.allLines.find((x) => editKeyOf(x) === TR.editing);
+    if (l && l.text === TR.draft.was) return;
+    const { text } = TR.draft, lost = dirty();
+    endEdit();
+    if (lost) C().toast(`The line you were correcting has changed, so your words were not saved: “${text}”`, 30000, { label: 'Copy', fn: () => navigator.clipboard.writeText(text) });
+  }
+  function replay(l) {
+    const S = C().S;
+    if (S.engine.activeId !== l.camId) C().selectCam(l.camId);
+    S.engine.seek(Math.max(0, lineT(l) - 1), { precise: true }); // timestamps are good to about a second
+    S.engine.play();
+  }
+  function cancelEdit() { endEdit(); fillList(); }
+  function finishEdit(l, text) { endEdit(); const before = TR.review.log.length; saveText(l, text); if (TR.review.log.length === before) fillList(); }
 
   // ---------- events ----------
   bcs.on('transcript:progress', async (m) => {
-    const S = C().S; if (!S.project) return;
+    const S = C().S; if (!isOpen(m)) return;
     if (m.groupId != null) TR.progress[`${m.groupId}_${m.track}`] = m;
     if (m.overall != null) { TR.overall = m.overall; P.update('transcript', m.overall, 1, { skip: !!m.cached }); }
     if (m.state === 'error') { TR.error = m.error; TR.running = false; C().toast('Transcription stopped: ' + m.error, 8000); }
-    if (m.state === 'done') { await load(); if (S.tab === 'transcript' && !TR.editing) C().renderPanel(); }
+    if (m.state === 'done') { await load(); if (isOpen(m) && S.tab === 'transcript' && !TR.editing) C().renderPanel(); }
     if (m.state === 'finished' || m.state === 'cancelled') {
-      TR.running = false; await load(); TR.running = false; // an earlier load may still have been reporting "running"
+      TR.running = false; await load(); if (!isOpen(m)) return;
+      TR.running = false; // an earlier load may still have been reporting "running"
       if (S.tab === 'transcript') C().renderPanel();
       const expected = TR.data.expected || 0;
       if (m.state === 'finished' && expected && (TR.data.tracks || []).length >= expected && Object.keys(TR.spk).length < expected && !TR.error) startSpeakers();
@@ -965,17 +1056,17 @@
   bcs.on('transcript:model', async (m) => { TR.model = m; if (m.pct != null) P.update('model', m.pct, 1); if (m.state === 'ready') TR.status = await bcs.invoke('transcript:status'); if (C().S.tab === 'transcript') fillStatus(); });
 
   bcs.on('speakers:progress', async (m) => {
-    const S = C().S; if (!S.project) return;
+    const S = C().S; if (!isOpen(m)) return;
     if (m.overall != null) { TR.spkRun.overall = m.overall; P.update('speakers', m.overall, 1, { skip: !!m.cached }); }
     if (m.state === 'error') { TR.spkError = m.error; TR.spkRun.running = false; C().toast('Speaker detection stopped: ' + m.error, 8000); }
-    if (m.state === 'done') { TR.spk = await bcs.invoke('speakers:get', S.project.id); buildLines(); if (S.tab === 'transcript' && !TR.editing) { fillList(); fillPeople(); } }
-    if (m.state === 'finished' || m.state === 'cancelled') { TR.spkRun.running = false; await load(); if (S.tab === 'transcript') C().renderPanel(); return; }
+    if (m.state === 'done') { const spk = await bcs.invoke('speakers:get', S.project.id); if (!isOpen(m)) return; TR.spk = spk; buildLines(); if (S.tab === 'transcript' && !TR.editing) { fillList(); fillPeople(); } }
+    if (m.state === 'finished' || m.state === 'cancelled') { TR.spkRun.running = false; await load(); if (!isOpen(m)) return; TR.spkRun.running = false; if (S.tab === 'transcript') C().renderPanel(); return; }
     if (S.tab === 'transcript') fillStatus();
   });
   bcs.on('speakers:model', async (m) => {
     TR.spkModel = m;
     if (m.pct != null) P.update('spkModel', m.pct, 1);
-    if (m.state === 'ready') { TR.spkStatus = await bcs.invoke('speakers:status'); const f = TR._afterSpkModel; TR._afterSpkModel = null; if (f) f(); }
+    if (m.state === 'ready') { TR.spkStatus = await bcs.invoke('speakers:status', C().S.project && C().S.project.id); const f = TR._afterSpkModel; TR._afterSpkModel = null; if (f) f(); }
     if (m.state === 'error') TR.spkError = m.error;
     if (C().S.tab === 'transcript') fillStatus();
   });

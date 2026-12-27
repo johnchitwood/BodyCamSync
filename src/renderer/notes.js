@@ -44,20 +44,37 @@
   // ---------- loading and saving ----------
   async function load() {
     const id = S().project.id;
+    await flush();
     const d = await bcs.invoke('casework:get', id);
     if (!S().project || S().project.id !== id || !d) return;
     N.bookmarks = d.bookmarks; N.clock = d.clock; N.checks = d.checks; N.langs = d.langs; N.exhibits = d.exhibits;
     N.ready = true;
     changed();
   }
-  function reset() { N = fresh(); }
+  function reset() { closeMark(); N = fresh(); }
   async function save(part) {
     const ok = await bcs.invoke('casework:set', S().project.id, part, N[part]).catch(() => false);
     if (!ok) C().toast('Your change could not be saved on this computer. Check that the disk is not full.', 9000);
   }
-  function changed() {
+  // Titles and notes are saved as they are typed.
+  let typing = null; // the save waiting to happen
+  function saveTyping() {
+    if (typing) clearTimeout(typing.timer);
+    const id = S().project.id, mine = N; // this case, even if another one is opened meanwhile
+    const run = () => {
+      typing = null;
+      if (mine === N) { marks(); if (S().tab === 'notes' && !N.editing) C().renderPanel(); } // not while typing in the panel itself
+      return bcs.invoke('casework:set', id, 'bookmarks', mine.bookmarks).catch(() => false).then((ok) => { if (!ok) C().toast('Your last note could not be saved on this computer. Check that the disk is not full.', 9000); });
+    };
+    typing = { run, timer: setTimeout(run, 350) };
+  }
+  const flush = async () => { if (typing) { clearTimeout(typing.timer); await typing.run(); } };
+  function marks() {
     const tl = S().timeline;
     if (tl) { tl.setNotes(N.bookmarks.map((b) => ({ t: at(b), title: b.title }))); tl.setRange(N.in, N.out); tl.setClock(N.clock ? clockText : null); }
+  }
+  function changed() {
+    marks();
     C().refreshTime();
     if (S().tab === 'notes') C().renderPanel();
     if (S().tab === 'transcript') window.BCS.transcript.fillLangs();
@@ -72,14 +89,39 @@
     save('bookmarks'); changed();
     return b;
   }
+  // Fields that write straight into a bookmark. An empty title is kept as "Bookmark".
+  function bindFields(b, title, note, close) {
+    title.oninput = () => { b.title = title.value.trim() || 'Bookmark'; saveTyping(); };
+    note.oninput = () => { b.note = note.value.trim(); saveTyping(); };
+    const key = (e) => { if (e.key === 'Escape' || (e.key === 'Enter' && e.target === title)) { e.preventDefault(); close(); } e.stopPropagation(); }; // typing must not drive playback
+    title.onkeydown = key; note.onkeydown = key;
+  }
+  // M: the bookmark is saved at once, and a small box beside the button takes a title and notes. The tab stays as it is.
+  let markId = null;
   function quickBookmark() {
+    closeMark();
     const b = addBookmark(); if (!b) return;
-    N.editing = b.id;
-    if (S().tab !== 'notes') C().selectTab('notes'); else C().renderPanel();
-    setTimeout(() => { const i = $('#bk-edit-title'); if (i) { i.focus(); i.select(); } }, 160);
+    const box = $('#mark-box'), c = cam(b.camId);
+    markId = b.id;
+    box.innerHTML = `<div class="mark-top"><b>Bookmark saved</b><span class="mono">${C().hms(at(b))}${N.clock ? ` · ${clockText(at(b))}` : ''}</span>${c ? C().ctab(c, true) : ''}</div>
+      <input id="mark-title" list="mark-list" placeholder="What happens here?" spellcheck="true" aria-label="Title"><datalist id="mark-list">${SUGGEST.map((s) => `<option value="${s}">`).join('')}</datalist>
+      <textarea id="mark-note" rows="2" placeholder="Notes (optional)" spellcheck="true" aria-label="Notes"></textarea>
+      <div class="row"><span class="hint">Saved as you type. Esc closes.</span><span><button class="btn small ghost" id="mark-del">Remove</button> <button class="btn small primary" id="mark-done">Done</button></span></div>`;
+    box.hidden = false;
+    bindFields(b, $('#mark-title'), $('#mark-note'), closeMark);
+    $('#mark-done').onclick = closeMark;
+    $('#mark-del').onclick = () => removeBookmark(b.id);
+    $('#mark-title').focus();
+  }
+  function closeMark() {
+    if (!markId) return;
+    markId = null;
+    const box = $('#mark-box'); box.hidden = true; box.innerHTML = '';
   }
   function removeBookmark(id) {
     const i = N.bookmarks.findIndex((b) => b.id === id); if (i < 0) return;
+    if (markId === id) closeMark();
+    if (N.editing === id) N.editing = null;
     const [b] = N.bookmarks.splice(i, 1); const pid = S().project.id;
     save('bookmarks'); changed();
     C().toast('Bookmark removed', 7000, { label: 'Undo', fn: () => { if (!S().project || S().project.id !== pid) return; N.bookmarks.push(b); save('bookmarks'); changed(); } });
@@ -127,6 +169,15 @@
     if (!m || !t) { C().toast('Enter both the date and the time.'); return; }
     N.clock = { epoch: Date.UTC(+m[1], +m[2] - 1, +m[3], +t[1], +t[2], +(t[3] || 0)), camId: c.id, local: T - c.start, t: T, source: N.draft.csrc, setAt: Date.now() };
     N.clockOpen = false; save('clock'); changed();
+  }
+  function clearClock() {
+    const was = N.clock, mine = N;
+    N.clock = null; save('clock'); changed();
+    C().toast('Time of day removed', 8000, { label: 'Undo', fn: () => {
+      if (mine !== N) return;
+      if (N.clock) { C().toast('A new time of day has been set since, so that one was kept.', 6000); return; }
+      N.clock = was; save('clock'); changed();
+    } });
   }
   // Jump to a time of day typed the way people write it: 22:14:05, 10:14 pm, 2214
   function parseTod(s) {
@@ -252,7 +303,7 @@
   }
   function bookmarkHtml(b) {
     const c = cam(b.camId), T = at(b);
-    if (N.editing === b.id) return `<div class="bk editing" data-id="${b.id}"><input id="bk-edit-title" value="${esc(b.title)}" list="bk-list" spellcheck="true" aria-label="Title"><textarea id="bk-edit-note" rows="3" placeholder="Notes (optional)">${esc(b.note)}</textarea><div class="row"><span></span><span><button class="btn small ghost" data-a="cancel">Cancel</button> <button class="btn small primary" data-a="save">Save</button></span></div></div>`;
+    if (N.editing === b.id) return `<div class="bk editing" data-id="${b.id}"><input id="bk-edit-title" value="${esc(b.title)}" list="bk-list" spellcheck="true" aria-label="Title"><textarea id="bk-edit-note" rows="3" placeholder="Notes (optional)">${esc(b.note)}</textarea><div class="row"><span></span><span><button class="btn small ghost" data-a="cancel" title="Put back the title and notes as they were">Cancel</button> <button class="btn small primary" data-a="save">Done</button></span></div></div>`;
     return `<div class="bk" data-id="${b.id}"><button class="bk-main" data-a="jump" title="Jump here"><span class="bk-time mono">${C().hms(T)}${N.clock ? ` <em>${clockText(T)}</em>` : ''}</span>${c ? C().ctab(c, true) : ''}<b>${esc(b.title)}</b>${b.note ? `<span class="bk-note">${esc(b.note)}</span>` : ''}${!c && b.camId ? '<span class="hint">Its camera is no longer in this case.</span>' : ''}</button><span class="bk-tools"><button data-a="edit" title="Edit">✎</button><button data-a="clip" title="Start a clip here">Clip</button><button data-a="del" title="Remove">×</button></span></div>`;
   }
   function clipHtml() {
@@ -288,16 +339,17 @@
     on('#bk-add', add); on('#bk-export', exportNotes);
     const key = (s, fn) => { const e = $(s, p); if (e) e.onkeydown = (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); fn(); } ev.stopPropagation(); }; };
     key('#bk-title', add); key('#ck-go', () => gotoTod(N.draft.go || ''));
-    const commit = () => { const b = N.bookmarks.find((x) => x.id === N.editing); if (b) { b.title = $('#bk-edit-title', p).value.trim() || 'Bookmark'; b.note = $('#bk-edit-note', p).value.trim(); save('bookmarks'); } N.editing = null; changed(); };
-    key('#bk-edit-title', commit);
-    const ta = $('#bk-edit-note', p); if (ta) ta.onkeydown = (e) => e.stopPropagation();
+    const editing = list.find((x) => x.id === N.editing);
+    const commit = () => { N.editing = null; C().renderPanel(); flush(); };
+    const revert = () => { Object.assign(editing, N.before); N.editing = null; saveTyping(); flush(); };
+    if (editing) bindFields(editing, $('#bk-edit-title', p), $('#bk-edit-note', p), commit);
     $('.bk-items', p).onclick = (e) => {
       const a = e.target.closest('[data-a]'); if (!a) return;
       const id = a.closest('.bk').dataset.id, b = N.bookmarks.find((x) => x.id === id); if (!b) return;
-      ({ jump: () => jump(b), edit: () => { N.editing = id; C().renderPanel(); }, save: commit, cancel: () => { N.editing = null; C().renderPanel(); }, del: () => removeBookmark(id), clip: () => { jump(b); N.in = at(b); N.out = null; changed(); } })[a.dataset.a]();
+      ({ jump: () => jump(b), edit: () => { if (markId === id) closeMark(); N.editing = id; N.before = { title: b.title, note: b.note }; C().renderPanel(); }, save: commit, cancel: revert, del: () => removeBookmark(id), clip: () => { jump(b); N.in = at(b); N.out = null; changed(); } })[a.dataset.a]();
     };
     on('#ck-open', openClock); on('#ck-cancel', () => { N.clockOpen = false; C().renderPanel(); }); on('#ck-save', setClock);
-    on('#ck-gobtn', () => gotoTod(N.draft.go || '')); on('#ck-clear', () => { N.clock = null; save('clock'); changed(); });
+    on('#ck-gobtn', () => gotoTod(N.draft.go || '')); on('#ck-clear', clearClock);
     on('#cl-in', setIn); on('#cl-out', setOut); on('#cl-save', saveClip); on('#cl-still', saveStill); on('#cl-stop', () => bcs.invoke('exhibit:cancel'));
     $$('[data-mode]', p).forEach((b) => { b.onclick = () => { N.opt.mode = b.dataset.mode; C().renderPanel(); }; });
     $$('[data-opt]', p).forEach((b) => { b.onclick = () => { N.opt[b.dataset.opt] = !N.opt[b.dataset.opt]; C().renderPanel(); }; });
@@ -307,5 +359,5 @@
   const onTime = () => { const e = $('#ck-now'); if (e) e.textContent = C().hms(S().engine.T); };
   function key(k) { if (k === 'm') quickBookmark(); else if (k === 'i') setIn(); else if (k === 'o') setOut(); }
 
-  window.BCS.notes = { load, reset, panel, key, onTime, clockText, wall, fmtWall, clockBasis, camerasBlock, saveDoc, setLangs: (l) => { N.langs = l; return save('langs'); }, get N() { return N; }, saveClip, saveStill, gotoTod, parseTod, quickBookmark, exportNotes };
+  window.BCS.notes = { load, reset, flush, panel, key, onTime, clockText, wall, fmtWall, clockBasis, camerasBlock, saveDoc, setLangs: (l) => { N.langs = l; return save('langs'); }, get N() { return N; }, saveClip, saveStill, gotoTod, parseTod, quickBookmark, exportNotes };
 })();

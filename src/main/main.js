@@ -129,6 +129,7 @@ function showAbout() {
 }
 function helpItems() {
   return [
+    { label: 'Keyboard Shortcuts', click: () => send('menu:shortcuts') }, { type: 'separator' },
     testBuild.IS_TEST ? { label: 'Test Version (Does Not Update Itself)', enabled: false } : { label: 'Check for Updates…', click: () => updater.check(true) },
     { label: 'Download the Latest Version', click: () => shell.openExternal(`${REPO_URL}/releases`) },
     { label: 'Report a Problem', click: () => shell.openExternal(`${REPO_URL}/issues/new`) },
@@ -140,7 +141,8 @@ function buildMenu() {
   const template = [
     ...(IS_MAC ? [{ label: 'BodyCamSync', submenu: [{ label: 'About BodyCamSync', click: showAbout }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] }] : []),
     { label: 'File', submenu: fileItems() },
-    { label: 'Edit', submenu: [{ role: 'copy' }, { role: 'selectAll' }] },
+    // Without these entries a Mac has no keyboard shortcut for them in any text field.
+    { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
     { label: 'View', submenu: [{ role: 'togglefullscreen' }, { type: 'separator' }, { role: 'toggleDevTools' }] },
     { label: 'Window', submenu: [{ role: 'minimize' }, ...(IS_MAC ? [{ role: 'zoom' }] : [])] },
     { role: 'help', label: 'Help', submenu: helpItems() },
@@ -187,8 +189,9 @@ let openId = null; // the case now on screen
 
 // Work still running for a case would hold its files open while they are being moved.
 async function stopJobs(id) {
-  if (id !== openId) return;
-  transcribe.cancel(); speakers.cancel(); jobs.cancelProxies(); jobs.cancelHash(); verify.cancel(); exhibits.cancel(); vision.cancel(); listening.cancel();
+  const speech = [transcribe.cancel(id), speakers.cancel(id)].some(Boolean); // these go on for a case no longer on screen
+  if (id !== openId) { if (speech) await new Promise((r) => setTimeout(r, 600)); return; }
+  jobs.cancelProxies(); jobs.cancelHash(); verify.cancel(); exhibits.cancel(); vision.cancel(); listening.cancel();
   await new Promise((r) => setTimeout(r, 600));
 }
 
@@ -211,28 +214,46 @@ async function offerEarlierWork(folder, files) {
   if (r.response !== 0) return { folder, notFrom: [found.id] };
   await stopJobs(found.id);
   relink.adopt(found.id, { newId, folder, selection: files, files: list });
-  return { folder };
+  return { folder, adopted: found.id };
 }
 
-// `target` is a folder path, a single file path, or a list of files/folders.
-ipcMain.handle('project:open', async (_e, target, opts = {}) => {
+// One case is prepared at a time. Choosing another one stops the one before it, and waits until it has let go of its files.
+let preparing = null; // { ac, ended }
+async function prepare(run) {
+  const before = preparing, ac = new AbortController();
+  let end;
+  const mine = preparing = { ac, ended: new Promise((r) => { end = r; }) };
   try {
-    const list = Array.isArray(target) ? target : [target];
-    let folder, files = null;
-    if (list.length === 1 && isDir(list[0])) folder = list[0];
-    else {
-      files = media.expandPaths(list);
-      if (!files.length) throw new Error('No video files found in the selection.');
-      folder = media.commonDir(files);
-    }
-    const from = opts.force ? { folder } : await offerEarlierWork(folder, files);
-    const project = await analyzer.analyze(from.folder, { emit: (m) => send('analysis:progress', m), force: !!opts.force, files, notFrom: from.notFrom });
+    if (before) { before.ac.abort(); await before.ended; }
+    return await run(ac.signal, (m) => { if (!ac.signal.aborted) send('analysis:progress', m); });
+  } catch (err) {
+    return ac.signal.aborted ? { ok: false, cancelled: true } : { ok: false, error: String((err && err.message) || err) };
+  } finally { if (preparing === mine) preparing = null; end(); }
+}
+ipcMain.handle('project:cancelOpen', () => { if (preparing) preparing.ac.abort(); return true; });
+
+// `target` is a folder path, a single file path, or a list of files/folders.
+ipcMain.handle('project:open', (_e, target, opts = {}) => prepare(async (signal, emit) => {
+  const list = Array.isArray(target) ? target : [target];
+  let folder, files = null;
+  if (list.length === 1 && isDir(list[0])) folder = list[0];
+  else {
+    files = media.expandPaths(list);
+    if (!files.length) throw new Error('No video files found in the selection.');
+    folder = media.commonDir(files);
+  }
+  if (signal.aborted) throw new Error('cancelled');
+  const from = opts.force ? { folder } : await offerEarlierWork(folder, files);
+  try {
+    const project = await analyzer.analyze(from.folder, { emit, force: !!opts.force, files, notFrom: from.notFrom, signal });
     openId = project.id;
     return { ok: true, project: analyzer.decorate(project) };
   } catch (err) {
-    return { ok: false, error: String(err && err.message || err) };
+    if (!signal.aborted) throw err;
+    analyzer.discard(from.folder, files);
+    return { ok: false, cancelled: true, adopted: from.adopted };
   }
-});
+}));
 
 // Recent list, "Locate…": point a case whose folder is gone at the folder's new place. Returns what to open.
 ipcMain.handle('case:locate', async (_e, id) => {
@@ -329,27 +350,27 @@ ipcMain.handle('listening:build', guarded((id, wanted) => { listening.build(id, 
 ipcMain.handle('listening:cancel', guarded(() => listening.cancel()));
 ipcMain.handle('listening:remove', guarded((id) => listening.remove(id)));
 
-ipcMain.handle('proxy:build', (_e, id, groupId, angle) => { jobs.buildProxy(id, groupId, angle, (m) => send('proxy:progress', m)); return true; });
+ipcMain.handle('proxy:build', (_e, id, groupId, angle) => { jobs.buildProxy(id, groupId, angle, (m) => send('proxy:progress', { projectId: id, ...m })); return true; });
 ipcMain.handle('proxy:cancel', () => { jobs.cancelProxies(); return true; });
 ipcMain.handle('proxy:remove', (_e, id) => { jobs.removeProxies(id); return true; });
 ipcMain.handle('disk:free', () => ({ free: jobs.freeBytes() }));
 ipcMain.handle('hash:start', (_e, id) => {
   verify.seed(id); // keep the first fingerprint of every file, even if the file has changed since
-  jobs.hashFiles(id, (m) => { if (m.state === 'finished') verify.seed(id); send('hash:progress', m); });
+  jobs.hashFiles(id, (m) => { if (m.state === 'finished') verify.seed(id); send('hash:progress', { projectId: id, ...m }); });
   return true;
 });
 ipcMain.handle('hash:cancel', () => { jobs.cancelHash(); return true; });
 ipcMain.handle('transcript:status', () => transcribe.status());
 ipcMain.handle('transcript:get', (_e, id) => transcribe.getTranscripts(id));
-ipcMain.handle('transcript:start', (_e, id, opts) => { transcribe.transcribeProject(id, (m) => send('transcript:progress', m), { redo: !!(opts && opts.redo) }); return true; });
-ipcMain.handle('transcript:cancel', () => { transcribe.cancel(); return true; });
+ipcMain.handle('transcript:start', (_e, id, opts) => { if (transcribe.busyElsewhere(id)) return false; transcribe.transcribeProject(id, (m) => send('transcript:progress', { projectId: id, ...m }), { redo: !!(opts && opts.redo) }); return true; });
+ipcMain.handle('transcript:cancel', (_e, id) => { transcribe.cancel(id); return true; });
 ipcMain.handle('transcript:downloadModel', () => { transcribe.downloadModels((m) => send('transcript:model', m)); return true; });
 ipcMain.handle('review:get', (_e, id) => review.load(id));
 ipcMain.handle('review:save', (_e, id, data) => review.save(id, data));
-ipcMain.handle('speakers:status', () => speakers.status());
+ipcMain.handle('speakers:status', (_e, id) => ({ ...speakers.status(), running: speakers.busy(id) }));
 ipcMain.handle('speakers:get', (_e, id) => speakers.getSpeakers(id));
-ipcMain.handle('speakers:start', (_e, id) => { speakers.diarizeProject(id, (m) => send('speakers:progress', m)); return true; });
-ipcMain.handle('speakers:cancel', () => { speakers.cancel(); return true; });
+ipcMain.handle('speakers:start', (_e, id) => { if (speakers.busyElsewhere(id)) return false; speakers.diarizeProject(id, (m) => send('speakers:progress', { projectId: id, ...m })); return true; });
+ipcMain.handle('speakers:cancel', (_e, id) => { speakers.cancel(id); return true; });
 ipcMain.handle('speakers:downloadModels', () => { speakers.downloadModels((m) => send('speakers:model', m)); return true; });
 ipcMain.handle('vision:status', () => vision.status());
 ipcMain.handle('vision:get', (_e, id) => vision.getResults(id));

@@ -66,6 +66,7 @@
         <div class="proc-foot" id="proc-foot">The first time a folder is opened this takes a few minutes, mostly reading from the drive. After that it opens immediately.</div>
         <div class="proc-error" id="proc-error" hidden></div>
         <button class="btn" id="proc-back" hidden>Back</button>
+        <button class="btn" id="proc-cancel">Cancel</button>
       </div>
     </section>
 
@@ -76,6 +77,7 @@
           <div class="stage" id="stage"></div>
 
           <div class="transport">
+            <div class="mark-box" id="mark-box" role="group" aria-label="Bookmark" hidden></div>
             <div class="tp-left">
               <button class="icon-btn" id="btn-back" title="Back one frame  ←"></button>
               <button class="play-btn" id="btn-play" title="Play / pause  Space"></button>
@@ -112,16 +114,19 @@
         </div>
 
         <aside class="side">
-          <nav class="tabs" id="tabs">
-            <button data-tab="cameras" class="on">Cameras</button>
+          <nav class="tabs" id="tabs" aria-label="Side panel">
             <button data-tab="transcript">Transcript</button>
             <button data-tab="report">Report</button>
             <button data-tab="notes">Notes</button>
             <button data-tab="find">Find</button>
             <button data-tab="analysis">Analysis</button>
-            <button data-tab="sync">Sync</button>
-            <button data-tab="playback">Playback</button>
-            <button data-tab="files">Files</button>
+            <button id="tab-setup" aria-expanded="false" aria-controls="subtabs" title="Cameras, sync, playback and files">Case setup</button>
+            <div class="subtabs" id="subtabs" hidden>
+              <button data-tab="cameras">Cameras</button>
+              <button data-tab="sync">Sync</button>
+              <button data-tab="playback">Playback</button>
+              <button data-tab="files">Files</button>
+            </div>
           </nav>
           <div class="panel" id="panel"></div>
         </aside>
@@ -129,7 +134,7 @@
     </section>
   </div>
 
-  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
   <script src="icons.js"></script>
   <script src="progress.js"></script>

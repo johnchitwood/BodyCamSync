@@ -98,7 +98,7 @@ async function diarizeProject(projectId, emit) {
   const project = store.load(projectId);
   if (!project) return;
   const ac = new AbortController();
-  current = { ac };
+  current = { ac, id: projectId };
   const list = trackList(project);
   const total = list.reduce((a, { g }) => a + (g.files[0].duration || 0), 0) || 1;
   let done = 0;
@@ -126,7 +126,10 @@ async function diarizeProject(projectId, emit) {
   emit({ state: 'finished', overall: 1 });
 }
 
-function cancel() { if (current) current.ac.abort(); }
+// Stops this case's job. Returns whether there was one.
+function cancel(id) { const mine = busy(id); if (mine) current.ac.abort(); return mine; }
+const busy = (id) => !!current && current.id === id;
+const busyElsewhere = (id) => !!current && current.id !== id; // one case at a time
 
 function getSpeakers(projectId) {
   const project = store.load(projectId);
@@ -154,4 +157,4 @@ function foldSmall(sp, minSec) {
   return { segments: sp.segments.map((s) => ({ s: s.s, e: s.e, c: remap.has(s.c) ? remap.get(s.c) : -1 })), clusters };
 }
 
-module.exports = { status, downloadModels, diarizeProject, cancel, getSpeakers, identify };
+module.exports = { status, downloadModels, diarizeProject, cancel, busy, busyElsewhere, getSpeakers, identify };

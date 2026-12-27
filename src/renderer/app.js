@@ -21,7 +21,7 @@
 
   const S = {
     project: null, engine: new Engine(), timeline: null, cams: [],
-    mode: 'grid', tab: 'cameras', syncSel: null,
+    mode: 'grid', tab: 'transcript', syncSel: null,
     proxy: {}, hash: { running: false, overall: 0, files: {} }, bench: null, useProxies: false,
   };
 
@@ -37,28 +37,28 @@
 
   const signedMs = (s) => `${s > 0 ? '+' : '−'}${Math.abs(s * 1000).toFixed(1)} ms`;
 
-  let toastTimer = 0, toastHide = 0;
-  function hideToast() {
-    const el = $('#toast'); clearTimeout(toastTimer);
+  // Notices stack, newest at the bottom, so one never covers another. The same words again replace the earlier notice.
+  function hideToast(el) {
     el.classList.add('leaving');
-    toastHide = setTimeout(() => { el.hidden = true; el.classList.remove('leaving'); }, 180);
+    setTimeout(() => el.remove(), 180);
   }
+  const clearToasts = () => { $('#toasts').textContent = ''; };
   // action: { label, fn } adds a button (e.g. Undo). Pressing its × dismisses it; it also fades on its own.
   function toast(msg, ms = 4200, action) {
-    const el = $('#toast');
-    clearTimeout(toastTimer); clearTimeout(toastHide);
-    el.classList.remove('leaving');
-    el.textContent = '';
+    const box = $('#toasts'), el = document.createElement('div');
+    el.className = 'toast';
+    for (const old of [...box.children]) if ($('.toast-msg', old).textContent === msg) old.remove();
+    while (box.children.length >= 4) box.firstChild.remove();
     const t = document.createElement('span'); t.className = 'toast-msg'; t.textContent = msg; el.append(t);
     if (action) {
       const b = document.createElement('button'); b.className = 'toast-act'; b.textContent = action.label;
-      b.onclick = () => { hideToast(); action.fn(); };
+      b.onclick = () => { hideToast(el); action.fn(); };
       el.append(b);
     }
-    const x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'Dismiss'); x.textContent = '×'; x.onclick = hideToast;
+    const x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'Dismiss'); x.textContent = '×'; x.onclick = () => hideToast(el);
     el.append(x);
-    el.hidden = false;
-    toastTimer = setTimeout(hideToast, ms);
+    box.append(el);
+    setTimeout(() => hideToast(el), ms);
   }
   const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
   const throttle = (fn, ms) => { let t = 0, pend = false; return (...a) => { if (t) { pend = true; return; } fn(...a); t = setTimeout(() => { t = 0; if (pend) { pend = false; fn(...a); } }, ms); }; };
@@ -101,15 +101,19 @@
       const bf = document.createElement('button');
       bf.className = 'btn small ghost'; bf.textContent = 'Open files…';
       bf.onclick = chooseFiles;
-      const miss = (S.project.skipped || []).length;
-      if (miss) {
+      const all = document.createElement('button');
+      all.className = 'btn small ghost'; all.id = 'tb-home'; all.textContent = 'All cases';
+      all.title = 'Leave this case and go back to the start screen. Your work is saved.';
+      all.onclick = goHome;
+      const miss = (S.project.skipped || []).length, unheard = unheardTracks(S.project).length, left = miss + unheard;
+      if (left) {
         const w = document.createElement('button');
-        w.className = 'btn small warn-btn'; w.id = 'tb-skipped'; w.textContent = `${miss} item${miss === 1 ? '' : 's'} not opened`;
-        w.title = 'Some items in this folder could not be opened. Click to see which.';
-        w.onclick = () => selectTab('files');
+        w.className = 'btn small warn-btn'; w.id = 'tb-skipped'; w.textContent = !miss ? `${unheard} sound track${unheard === 1 ? '' : 's'} not readable` : `${left} item${left === 1 ? '' : 's'} ${unheard ? 'left out' : 'not opened'}`;
+        w.title = [miss && `${miss} item${miss === 1 ? '' : 's'} could not be opened.`, unheard && `${unheard} sound track${unheard === 1 ? '' : 's'} could not be read, so what ${unheard === 1 ? 'that microphone' : 'those microphones'} heard is missing here.`, 'Click to see which.'].filter(Boolean).join(' ');
+        w.onclick = () => { $$('.toast').filter((n) => !$('.toast-act', n)).forEach(hideToast); selectTab('files'); }; // notices would cover the list; one with an Undo stays
         actions.append(w);
       }
-      actions.append(st, bf, b);
+      actions.append(st, all, bf, b);
       updateStatus();
     } else title.textContent = '';
   }
@@ -288,7 +292,7 @@
     const r = await bcs.invoke(channel, id);
     if (!r.ok) { toast(r.error, 9000); return; }
     if (r.file) toast('Backup saved. It holds transcripts, corrections, names, notes, report marks, analysis and sync adjustments, but no video.', 7000);
-    if (r.restored) { S.engine.pause(); await openFolder(S.project.selection || S.project.folder); toast('Backup restored'); }
+    if (r.restored) { S.engine.pause(); if (await openFolder(S.project.selection || S.project.folder)) toast('Backup restored'); }
   }
 
   function initWelcome() {
@@ -340,11 +344,23 @@
     P.refresh('analysis');
   }
 
+  let opening = 0;        // counts openings: only the newest one may change the screen
+  let backTo = 'welcome'; // where Cancel leads
+  const saveWork = async () => { await TX().flush(); await RP().flush(); await NT().flush(); };
+
+  // Resolves to true once the case is on screen, or false if that failed, was cancelled, or another case was chosen instead.
   async function openFolder(folder, opts = {}) {
-    if (S.compacting) { toast('Audio copies are being shrunk. Let it finish, or stop it first.', 5000); return; }
-    await TX().flush(); // save the last edit to the open case before leaving it
+    if (S.compacting) { toast('Audio copies are being shrunk. Let it finish, or stop it first.', 5000); return false; }
+    const mine = ++opening, view = $('#app').dataset.view, list = (x) => JSON.stringify([].concat(x));
+    // Cancel goes back to the case on screen, unless that case itself is being prepared again.
+    if (view !== 'processing') backTo = view;
+    if (opts.force || (S.project && list(folder) === list(S.project.selection || S.project.folder))) backTo = 'welcome';
+    S.engine.pause();
+    await saveWork(); // save the last edit to the open case before leaving it
+    if (mine !== opening) return false;
     $('#proc-name').textContent = Array.isArray(folder) ? `${folder.length} selected files` : folder.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ');
     $('#proc-error').hidden = true; $('#proc-back').hidden = true;
+    $('#proc-cancel').hidden = false; $('#proc-cancel').disabled = false; $('#proc-cancel').textContent = 'Cancel';
     $$('.step').forEach((el) => { el.classList.remove('active', 'done'); $('.step-detail', el).textContent = ''; });
     S.analysis = P.start('analysis', new P.AnalysisMeter({ rates: loadRates(), onLearn: saveRates }));
     $('#proc-progress').hidden = false;
@@ -353,14 +369,41 @@
     const off = bcs.on('analysis:progress', setStep);
     const r = await bcs.invoke('project:open', folder, opts);
     off();
+    if (mine !== opening) return false; // another case was chosen meanwhile, and the screen is about that one
     P.stop('analysis');
+    $('#proc-cancel').hidden = true;
+    if (r.cancelled) { if (r.adopted && S.project && r.adopted === S.project.id) backTo = 'welcome'; goBack(); return false; }
     if (!r.ok) {
       $('#proc-progress').hidden = true;
       $('#proc-error').hidden = false; $('#proc-error').textContent = r.error;
-      $('#proc-back').hidden = false; $('#proc-back').onclick = () => { setView('welcome'); loadRecents(); };
-      return;
+      $('#proc-back').hidden = false; $('#proc-back').onclick = goBack;
+      return false;
     }
     enterWorkspace(r.project);
+    return true;
+  }
+
+  function cancelOpening() {
+    $('#proc-cancel').disabled = true; $('#proc-cancel').textContent = 'Stopping…';
+    bcs.invoke('project:cancelOpen');
+  }
+  function goBack() {
+    if (backTo !== 'workspace' || !S.project) { goHome(); return; }
+    setView('workspace'); S.timeline.resize();
+  }
+
+  // Leave the open case for the start screen. Work under way for it (transcript, local copies) goes on.
+  async function goHome() {
+    const mine = ++opening;
+    const busy = S.project && TX().TR.running ? S.project.name : '';
+    await saveWork();
+    if (mine !== opening) return; // another case was chosen meanwhile
+    S.engine.dispose();
+    S.project = null; S.cams = [];
+    TX().reset(); NT().reset(); clearToasts();
+    setView('welcome');
+    loadRecents();
+    if (busy) toast(`The transcript for “${busy}” is still being made. Open the case again to see it.`, 7000);
   }
 
   // ---------- workspace ----------
@@ -416,7 +459,10 @@
   }, 400);
 
   function enterWorkspace(project) {
-    S.project = project;
+    clearToasts(); // they were about the case before
+    if (S.projectId !== project.id) { S.hash = { running: false, overall: 0, files: {} }; P.stop('hash'); }
+    S.project = project; S.projectId = project.id;
+    P.stop('proxy');
     S.cams = buildCams(project);
     const prefs = project.prefs || {};
     S.mode = prefs.mode || 'grid';
@@ -430,10 +476,13 @@
     S.proxy = {};
     S.engine.useProxies = S.useProxies;
     S.engine.load(S.cams);
-    const active = S.cams.find((c) => c.id === prefs.active && c.visible) || S.cams.find((c) => c.visible) || S.cams[0];
+    // Start at the first moment a camera on screen has footage, listening to one that was recording then.
+    const shown = S.cams.some((c) => c.visible) ? S.cams.filter((c) => c.visible) : S.cams;
+    const T0 = Math.max(0, Math.min(...shown.map((c) => c.start)));
+    const there = shown.filter((c) => S.engine.covers(c, T0));
+    const active = there.find((c) => c.id === prefs.active) || there.find((c) => c.track) || there[0] || shown[0];
     S.engine.setActive(active.id, { instant: true });
     S.syncSel = active.id;
-    // start at the first moment any camera has footage and sound
     buildStage();
     setView('workspace');
     if (!S.timeline) S.timeline = new Timeline($('#timeline'), S.engine, { onSelect: selectCam });
@@ -443,16 +492,18 @@
     selectTab(S.tab);
     updateTransport();
     window.BCS.findings.open();
-    S.engine.seek(0);
+    S.engine.seek(T0);
     loadRecents();
     updateTags();
     S.engine.on('source', updateTags);
     const notes = [];
     const miss = project.skipped || [];
-    if (miss.length) notes.push(`${miss.length} item${miss.length === 1 ? ' was' : 's were'} not opened: ${miss.slice(0, 3).map((x) => x.name).join(', ')}${miss.length > 3 ? ', …' : ''}. See the Files tab.`);
+    if (miss.length) notes.push(`${miss.length} item${miss.length === 1 ? ' was' : 's were'} not opened: ${miss.slice(0, 3).map((x) => x.name).join(', ')}${miss.length > 3 ? ', …' : ''}. Listed under Case setup, Files.`);
     const redo = (project.droppedNudges || []).map((d) => { const c = S.cams.find((x) => x.id === d.id); return c ? `${c.shortLabel} (${signedMs(d.seconds)})` : ''; }).filter(Boolean);
     if (redo.length) notes.push(`The new sync placed these cameras differently, so their manual adjustment was removed: ${redo.join(', ')}.`);
-    if (notes.length) toast(notes.join(' '), 14000);
+    const unheard = skippedAudioNote(project);
+    if (notes.length) toast(notes.join(' '), 15000);
+    if (unheard) toast(unheard, 15000);
     TX().reset();
     CC().reset();
     NT().reset(); S.timeline.setNotes([]); S.timeline.setRange(null, null); S.timeline.setClock(null);
@@ -460,12 +511,11 @@
     RP().reset();
     RP().load().then(() => { if (S.tab === 'report') renderPanel(); });
     VZ().reset();
-    TX().load().then(() => { VZ().load(); if (['transcript', 'report', 'playback'].includes(S.tab)) renderPanel(); CC().refresh(); updateTransport(); });
+    TX().load().then(() => { if (S.project !== project) return; VZ().load(); if (['transcript', 'report', 'playback'].includes(S.tab)) renderPanel(); CC().refresh(); updateTransport(); });
     if (!S._trWired) { S._trWired = true; S.engine.on('time', throttle(() => TX().markNow(false), 250)); }
     // Make local copies in the background (they make seeking instant), and measure seek speed meanwhile.
     if (S.autoProxies) setTimeout(() => { if (S.project === project) maybeAutoProxies(); }, 2500);
-    setTimeout(autoBenchmark, 1800);
-    warnSkippedAudio(project);
+    setTimeout(() => { if (S.project === project) autoBenchmark(); }, 1800);
   }
 
   // ---- stage -----------------------------------------------------------
@@ -601,12 +651,20 @@
     }
   }
 
+  // Someone moving through the controls with Tab expects Space and the arrow keys to work the control they are on.
+  // After a mouse click those keys belong to the video.
+  let tabbing = false;
+  document.addEventListener('keydown', (e) => { if (e.key === 'Tab') tabbing = true; }, true);
+  document.addEventListener('pointerdown', () => { tabbing = false; }, true);
+  const handBack = (el) => { if (!tabbing) el.blur(); };
+
   function initTransport() {
     $('#btn-play').onclick = () => S.engine.toggle();
     $('#btn-back').onclick = () => S.engine.step(-1);
     $('#btn-fwd').onclick = () => S.engine.step(1);
-    $('#speed').onchange = (e) => S.engine.setRate(parseFloat(e.target.value));
+    $('#speed').onchange = (e) => { S.engine.setRate(parseFloat(e.target.value)); handBack(e.target); };
     $('#vol').oninput = (e) => { S.engine.setVolume(parseFloat(e.target.value)); updateTransport(); };
+    $('#vol').onchange = (e) => handBack(e.target);
     $$('#mode-seg button').forEach((b) => { b.onclick = () => setMode(b.dataset.mode); });
     $('#btn-cc').onclick = toggleCaptions;
     $('#btn-mark').innerHTML = I.bookmark(16);
@@ -623,8 +681,9 @@
       if ($('#app').dataset.view !== 'workspace') return;
       const tag = (e.target.tagName || '').toLowerCase();
       if (tag === 'input' && e.target.type !== 'range') return;
-      if (tag === 'select') return;
+      if (tag === 'select' || tag === 'textarea') return;
       const k = e.key;
+      if (tabbing && (tag === 'input' ? /^(Arrow|Home$|End$|Page)/.test(k) : k === ' ' && e.target.closest('button, a, summary, [role=button]'))) return;
       const meta = e.metaKey || e.ctrlKey;
       if (meta && (k === 'f' || k === 'F')) { e.preventDefault(); selectTab('transcript'); setTimeout(() => { const q = $('#tr-q'); if (q) { q.focus(); q.select(); } }, 60); return; }
       if (k === ' ') { e.preventDefault(); S.engine.toggle(); }
@@ -638,16 +697,21 @@
       else if (k === 'g' || k === 'G') setMode(S.mode === 'grid' ? 'focus' : 'grid');
       else if (!meta && (k === 'c' || k === 'C')) toggleCaptions();
       else if (!meta && !e.altKey && /^[mio]$/i.test(k)) { e.preventDefault(); NT().key(k.toLowerCase()); }
-      else if (k === 'Tab') { e.preventDefault(); const vis = S.cams.filter((c) => c.visible); const i = vis.findIndex((c) => c.id === S.engine.activeId); selectCam(vis[(i + (e.shiftKey ? -1 : 1) + vis.length) % vis.length].id); }
       else if (!meta && /^[1-9]$/.test(k)) { const c = S.cams[parseInt(k, 10) - 1]; if (c) selectCam(c.id); }
     });
   }
 
   // ---------- side panel ----------
+  // Used while setting up a case more than while reviewing it, so these four share one button.
+  const SETUP = ['cameras', 'sync', 'playback', 'files'];
   function selectTab(t) {
     S.tab = t;
+    const setup = SETUP.includes(t);
+    if (setup) S.setupTab = t;
     $('.workspace').dataset.tab = t; // the Report tab needs a wider panel
-    $$('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
+    $$('#tabs [data-tab]').forEach((b) => { b.classList.toggle('on', b.dataset.tab === t); if (b.dataset.tab === t) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    $('#tab-setup').classList.toggle('on', setup); $('#tab-setup').setAttribute('aria-expanded', String(setup));
+    $('#subtabs').hidden = !setup;
     VZ().marks();
     renderPanel();
   }
@@ -691,10 +755,14 @@
       <span class="kbd">${window.BCS_KEYS.shift} ← →</span><span>One second</span>
       <span class="kbd">J  L</span><span>Ten seconds back / forward</span>
       <span class="kbd">1 – 9</span><span>Switch camera and sound</span>
-      <span class="kbd">Tab</span><span>Next camera</span>
       <span class="kbd">G</span><span>Grid or single view</span>
       <span class="kbd">M</span><span>Bookmark this moment</span>
-      <span class="kbd">I  O</span><span>Clip start / end</span></div>`;
+      <span class="kbd">I  O</span><span>Clip start / end</span>
+      <span class="kbd">C</span><span>Captions on / off</span>
+      <span class="kbd">Tab</span><span>Next button or field; Space presses it</span></div>
+      <div class="hint" style="margin:14px 0 8px">While you correct a transcript line:</div><div class="keys">
+      <span class="kbd">${window.BCS_KEYS.mod}J</span><span>Hear the line again</span>
+      <span class="kbd">${window.BCS_KEYS.mod}K</span><span>Play / pause</span></div>`;
     p.innerHTML = h;
     $$('.cam-row', p).forEach((row) => {
       const id = row.dataset.id;
@@ -707,6 +775,12 @@
         else if (act === 'track') changeTrack(id, parseInt(b.dataset.v, 10));
       });
     });
+  }
+
+  function showShortcuts() {
+    if ($('#app').dataset.view !== 'workspace') { toast('Open a case first. The list of keys is under Case setup, Cameras.', 6000); return; }
+    selectTab('cameras');
+    setTimeout(() => { const k = $('#panel .keys'); if (k) k.previousElementSibling.scrollIntoView(); }, 160);
   }
 
   function changeAngle(id, angle) {
@@ -817,7 +891,7 @@
 
     h += `<div class="section-label group-title">Local copies</div><div class="card">
       <p>Smaller copies kept on this computer make seeking and scrubbing instant, even if the evidence drive is slow. Your original files are never changed and stay the source of truth.</p>
-      ${S.proxyPlan && S.proxyPlan.blocked && built < S.cams.filter((c) => c.visible).length ? `<p class="hint" style="color:var(--warn)">Not built automatically: copies for ${S.proxyPlan.n} cameras would use about ${bytes(S.proxyPlan.est)}, and this computer has ${bytes(S.proxyPlan.free)} free. Hide cameras you don’t need (Cameras tab) and build only for the rest.</p>` : ''}
+      ${S.proxyPlan && S.proxyPlan.blocked && built < S.cams.filter((c) => c.visible).length ? `<p class="hint" style="color:var(--warn)">Not built automatically: copies for ${S.proxyPlan.n} cameras would use about ${bytes(S.proxyPlan.est)}, and this computer has ${bytes(S.proxyPlan.free)} free. Hide cameras you don’t need (Cameras, above) and build only for the rest.</p>` : ''}
       <div class="row"><span>Use local copies when available</span><button class="toggle ${S.useProxies ? 'on' : ''}" id="proxy-toggle" aria-label="Use local copies"></button></div>
       <div class="row"><span>Prepare them automatically</span><button class="toggle ${S.autoProxies ? 'on' : ''}" id="proxy-auto" aria-label="Prepare local copies automatically"></button></div>
       <div class="hint" style="margin:6px 0 8px">Local copies are 720p. Turn them off to view the full-resolution originals.</div>`;
@@ -848,39 +922,44 @@
   // Local copies only for the cameras being watched, never all of a large case, and never when
   // they would take a big share of the disk. (A 20-camera case needs tens of gigabytes.)
   async function buildProxies() {
-    for (const c of S.cams) if (c.visible && !c.file.proxyUrl) await bcs.invoke('proxy:build', S.project.id, c.id, c.angle);
+    const { id } = S.project;
+    for (const c of S.cams) if (c.visible && !c.file.proxyUrl) await bcs.invoke('proxy:build', id, c.id, c.angle);
   }
 
   // Tell the reviewer about audio tracks that couldn't be read, so a missing microphone isn't silently overlooked.
-  function warnSkippedAudio(project) {
-    const items = [];
-    for (const g of project.groups || []) for (const a of g.skippedAudio || []) {
-      const what = [a.codecTag && `format "${a.codecTag}"`, a.handler && `labelled "${a.handler}"`].filter(Boolean).join(', ');
-      items.push(`${g.label.split(' · ')[0]}: ${a.friendly}${what ? ` (${what})` : ''}`);
-    }
-    if (!items.length) return;
+  // The Files tab and the title bar keep saying so after the notice is gone.
+  const unheardTracks = (project) => (project.groups || []).flatMap((g) => (g.skippedAudio || []).map((a) => ({ g, a, what: [a.codecTag && `format "${a.codecTag}"`, a.handler && `labelled "${a.handler}"`].filter(Boolean).join(', ') })));
+  function skippedAudioNote(project) {
+    const items = unheardTracks(project).map(({ g, a, what }) => `${g.label.split(' · ')[0]}: ${a.friendly}${what ? ` (${what})` : ''}`);
+    if (!items.length) return '';
     const shown = items.slice(0, 3).join('; ') + (items.length > 3 ? `; and ${items.length - 3} more` : '');
-    toast(`${items.length} audio track${items.length === 1 ? ' is' : 's are'} in a format this app can’t read and ${items.length === 1 ? 'was' : 'were'} left out: ${shown}. The other tracks work normally.`, 15000);
+    return `${items.length} audio track${items.length === 1 ? ' is' : 's are'} in a format this app can’t read and ${items.length === 1 ? 'was' : 'were'} left out: ${shown}. The other tracks work normally. Listed under Case setup, Files.`;
   }
 
   async function maybeAutoProxies() {
-    if (!S.autoProxies || !S.project) return;
+    const project = S.project;
+    if (!S.autoProxies || !project) return;
     const missing = S.cams.filter((c) => c.visible && !c.file.proxyUrl);
     if (!missing.length) return;
     const est = missing.reduce((a, c) => a + (c.file.duration || 0) * 5e6 / 8 * 1.15, 0);
     const { free } = await bcs.invoke('disk:free');
+    if (S.project !== project) return;
     S.proxyPlan = { est, free, n: missing.length, blocked: est > 8e9 || free - est < 25e9 };
     if (S.proxyPlan.blocked) {
-      toast(`Local copies for ${missing.length} cameras would use about ${bytes(est)} (${bytes(free)} free), so they weren’t built automatically. See Playback.`, 10000);
+      toast(`Local copies for ${missing.length} cameras would use about ${bytes(est)} (${bytes(free)} free), so they weren’t built automatically. See Case setup, Playback.`, 10000);
       if (S.tab === 'playback') renderPanel();
       return;
     }
     buildProxies();
   }
 
+  // Work goes on for a case that is no longer on screen; its messages are not about this one.
+  const isOpen = (m) => !!S.project && m.projectId === S.project.id;
+
   async function refreshProject() {
-    const fresh = await bcs.invoke('project:get', S.project.id);
-    if (!fresh) return;
+    const project = S.project; if (!project) return;
+    const fresh = await bcs.invoke('project:get', project.id);
+    if (!fresh || S.project !== project) return;
     S.project.cacheBytes = fresh.cacheBytes;
     for (const c of S.cams) {
       const g = fresh.groups.find((x) => x.id === c.id);
@@ -902,11 +981,11 @@
     const res = await runBenchmark(true, 3);
     if (!res) return;
     const slow = res.filter((r) => r.median >= 800);
-    if (slow.length && !S.useProxies) toast(`Seeking on ${slow.map((r) => r.label.split(' · ')[0]).join(', ')} is slow. Local copies would help — see Playback.`, 7000);
+    if (slow.length && !S.useProxies) toast(`Seeking on ${slow.map((r) => r.label.split(' · ')[0]).join(', ')} is slow. Local copies would help: see Case setup, Playback.`, 7000);
   }
 
   bcs.on('proxy:progress', async (m) => {
-    if (!S.project) return;
+    if (!isOpen(m)) return;
     if (!proxiesBusy()) { // a new batch: earlier copies are not part of it
       for (const k of Object.keys(S.proxy)) if (S.proxy[k].state !== 'error') delete S.proxy[k];
       P.start('proxy');
@@ -939,6 +1018,11 @@
       missing: 'Not found at this location.',
     };
     if ((S.project.skipped || []).length) h += `<div class="section-label group-title">Not opened</div><div class="card"><p>These are not part of the view, the sync or the transcript.</p>${S.project.skipped.map((x) => `<div class="file" data-path="${esc(x.path)}"><div class="row" style="align-items:flex-start"><div class="f-name">${esc(x.name)}</div><button class="icon-btn" data-act="reveal" title="Show in folder" style="margin:-6px -6px 0 0">${I.reveal(14)}</button></div><div class="f-meta">${WHY[x.reason] || ''}${x.detail ? ' ' + esc(x.detail) : ''}</div></div>`).join('')}</div>`;
+    const unheard = unheardTracks(S.project);
+    if (unheard.length) h += `<div class="section-label group-title">Sound not readable</div><div class="card" id="files-unheard"><p>This app can’t read the format of these sound tracks. What they recorded is not played, not used for the sync and not in the transcript. The picture and the other tracks of the same file work normally.</p>${unheard.map(({ g, a, what }) => {
+      const cam = S.cams.find((c) => c.id === g.id), f = g.files.find((x) => x.name === a.file);
+      return `<div class="file" data-path="${esc(f ? f.path : '')}"><div class="row" style="align-items:flex-start"><div class="f-name">${esc(a.friendly)}</div>${f ? `<button class="icon-btn" data-act="reveal" title="Show in folder" style="margin:-6px -6px 0 0">${I.reveal(14)}</button>` : ''}</div><div class="f-meta">${cam ? `Camera ${cam.letter}, ${esc(cam.shortLabel)} · ` : ''}${esc(a.file)}${what ? ` · ${esc(what)}` : ''}</div></div>`;
+    }).join('')}</div>`;
     for (const g of S.project.groups) {
       const cam = S.cams.find((c) => c.id === g.id);
       h += `<div class="section-label group-title" style="display:flex;align-items:center;gap:8px">${ctab(cam, true)}${esc(cam.shortLabel)}</div>`;
@@ -966,6 +1050,7 @@
   }
 
   bcs.on('hash:progress', (m) => {
+    if (!isOpen(m)) return;
     const hs = S.hash;
     if (m.path) hs.files[m.path] = Object.assign(hs.files[m.path] || {}, m);
     if (m.overall != null) { hs.overall = m.overall; P.update('hash', m.overall, 1, { skip: m.state === 'cached' }); }
@@ -1000,9 +1085,12 @@
     initWelcome();
     initTransport();
     initResizer();
-    $$('#tabs button').forEach((b) => { b.onclick = () => selectTab(b.dataset.tab); });
+    $$('#tabs [data-tab]').forEach((b) => { b.onclick = () => selectTab(b.dataset.tab); });
+    $('#tab-setup').onclick = () => { if (!SETUP.includes(S.tab)) selectTab(S.setupTab || 'cameras'); };
+    $('#proc-cancel').onclick = cancelOpening;
+    bcs.on('menu:shortcuts', showShortcuts);
     renderTitlebar();
-    window.BCS.app = { S, openFolder, setMode, selectTab, selectCam, runBenchmark, hms, toast };
+    window.BCS.app = { S, openFolder, goHome, setMode, selectTab, selectCam, runBenchmark, hms, toast };
     window.BCS.ctx = { S, hms, toast, debounce, selectCam, selectTab, renderPanel, ctab, refreshTime: onTime, savePrefs };
     if (bcs.autotest) window.BCS.autotestReady = true;
   }

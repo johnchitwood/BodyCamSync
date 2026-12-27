@@ -28,7 +28,7 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
   temporary file on this computer while its audio is prepared, and its SHA-256 fingerprint is taken from that same
   read. The audio and the local copy are made from the temporary file, which is deleted when the copy is done (or
   within a minute if no copy is made). `BCS_NO_STAGING=1` turns this off.
-- **Fingerprints**: Files tab -> SHA-256 of every original, stored with size and modified time.
+- **Fingerprints**: Case setup → Files: SHA-256 of every original, stored with size and modified time.
 
 ## Transcript, speakers, and editing
 
@@ -50,7 +50,7 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
   these pairs with the evidence (lines heard together), flags voices that look like a mix of people, and applies a
   match only when you confirm it. Nothing is merged automatically; matches undo as one step.
 - ⌘-click / Shift-click lines to select several, then reassign or delete them together.
-- Live captions (Playback tab, the CC button, or C): the line being spoken is shown over the picture with who said it,
+- Live captions (Case setup → Playback, the CC button, or C): the line being spoken is shown over the picture with who said it,
   for the audible camera or every camera. Captions are an on-screen layer only; nothing is burned into a video or written
   to any file. They follow the transcript as edited, each camera shows only what its own microphone heard, and timing is
   per transcript line (about a second). A name appears only after a reviewer assigns the voice to a person; machine-grouped
@@ -110,7 +110,7 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
   so both ends are precise and can add a caption strip below the picture; "Unaltered copy" copies the data without re-encoding
   and starts at the keyframe before the chosen point. A record beside each one lists the source, times, method and
   fingerprints. Clips can't be saved over an original or into the case's video folder.
-- **Re-check** (Files tab) reads every original again and compares it with the first fingerprint recorded. The first one is never
+- **Re-check** (Case setup → Files) reads every original again and compares it with the first fingerprint recorded. The first one is never
   replaced, so a changed file is reported every time. The result can be saved as a Word report.
 - **Search all cases** (front screen, or File menu) covers transcripts as corrected, speaker names, officers, file names and bookmarks.
 - All of this is stored per case in `casework.json`, beside `review.json`.
@@ -122,7 +122,7 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
 - File → "Back Up This Case's Work…" saves transcripts, corrections, names and sync adjustments (no video) in one file;
   "Restore Work from a Backup…" loads it into the open case. Dated copies of the corrections are also kept in the case's
   `backups` folder, and a damaged `review.json` falls back to the newest good copy.
-- Anything in the folder that could not be opened is listed in the Files tab and counted in the title bar.
+- Anything in the folder that could not be opened is listed under Case setup → Files, with any sound track the app can't read, and counted in the title bar.
 - Transcript lines that look like noise (stock phrases, one line repeated) are shown marked "Check audio", not removed.
 - `npm test` checks all of this.
 
@@ -139,7 +139,27 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
 
 ## Keys
 
-Space play/pause · ← → one frame · ⇧← ⇧→ one second · J / L ten seconds · 1-9 switch camera · Tab next · G grid/single · C captions · M bookmark · I / O clip start and end · Ctrl+Shift+F search all cases
+Space play/pause · ← → one frame · ⇧← ⇧→ one second · J / L ten seconds · 1-9 switch camera · G grid/single · C captions · M bookmark · I / O clip start and end · Ctrl+Shift+F search all cases
+
+While correcting a transcript line: Ctrl/⌘+J hears the line again · Ctrl/⌘+K play/pause.
+
+Tab moves between buttons and fields, and Space then presses the one in focus. After a mouse click the keys above keep
+working. Help → "Keyboard Shortcuts" shows this list in the app.
+
+## Panels
+
+The tabs beside the video are Transcript, Report, Notes, Find and Analysis. "Case setup" holds Cameras, Sync, Playback and
+Files. Rules every panel follows:
+
+- Panels are redrawn whole, so anything being typed is kept outside the page. A bookmark's words are saved as they are typed.
+  A transcript correction waits, unsaved, in its line until Save or Cancel, including while another tab or case is open. It
+  is not kept if the app is closed.
+- Removing a person, a match suggestion, a bookmark or the time of day happens at once and can be undone. Removing a person
+  and "Not the same" are also in Edit history.
+- Notices stack; one never replaces another with different words. Whatever they report is also listed in Case setup → Files.
+- One case is opened, and one transcribed, at a time. Progress carries the case it belongs to and is ignored by any other.
+- Opening can be cancelled. New sound files are made aside and swapped in only when whole (`scripts/test-opening.js`).
+- "All cases" leaves the open case and returns to the start screen.
 
 ## Layout
 

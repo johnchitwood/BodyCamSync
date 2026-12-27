@@ -261,7 +261,7 @@ async function transcribeProject(projectId, emit, { redo = false } = {}) {
   const project = store.load(projectId);
   if (!project) return;
   const ac = new AbortController();
-  current = { ac };
+  current = { ac, id: projectId };
   const list = trackList(project);
   const { langs } = casework.load(projectId);
   const totalDur = list.reduce((a, { g }) => a + (g.files[0].duration || 0), 0) || 1;
@@ -293,7 +293,10 @@ async function transcribeProject(projectId, emit, { redo = false } = {}) {
   emit({ state: 'finished', overall: 1 });
 }
 
-function cancel() { if (current) current.ac.abort(); }
+// Stops this case's job. Returns whether there was one.
+function cancel(id) { const mine = busy(id); if (mine) current.ac.abort(); return mine; }
+const busy = (id) => !!current && current.id === id;
+const busyElsewhere = (id) => !!current && current.id !== id; // one case at a time
 
 function getTranscripts(projectId) {
   const project = store.load(projectId);
@@ -308,7 +311,7 @@ function getTranscripts(projectId) {
     } catch (_) { /* not transcribed yet */ }
   }
   const audioMinutes = Math.round(trackList(project).reduce((a, { g }) => a + (g.files[0].duration || 0), 0) / 60);
-  return { tracks, expected: trackList(project).length, audioMinutes, running: !!current };
+  return { tracks, expected: trackList(project).length, audioMinutes, running: busy(projectId) };
 }
 
-module.exports = { editKey, clean, newKey, deviceFromLog, status, downloadModels, transcribeProject, cancel, getTranscripts };
+module.exports = { editKey, clean, newKey, deviceFromLog, status, downloadModels, transcribeProject, cancel, busyElsewhere, getTranscripts };
