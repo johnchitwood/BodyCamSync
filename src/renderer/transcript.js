@@ -24,6 +24,8 @@
 
   // ---------- helpers ----------
   const gkey = (gid, track) => `${gid}_${track}`;
+  // Corrections are kept apart for each language a microphone was transcribed in (English keeps the plain key).
+  const ekey = (t) => gkey(t.groupId, t.track) + (t.lang && t.lang !== 'en' ? '@' + t.lang : '');
   const lineT = (l) => l.cam.start + l.local;
   const markRe = (q) => new RegExp('(' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig');
   const newId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
@@ -51,7 +53,7 @@
   }
 
   const STOP = new Set('the a an and or of to in on is it that this was for with as at be you i we he she they are not but if so do did have has had your my me can will just um uh'.split(' '));
-  const toks = (t) => new Set(t.toLowerCase().replace(/[^a-z0-9' ]/g, ' ').split(/\s+/).filter((w) => w.length > 1 && !STOP.has(w)));
+  const toks = (t) => new Set(t.toLowerCase().replace(/[^\p{L}\p{M}\p{N}' ]/gu, ' ').split(/\s+/).filter((w) => w.length > 1 && !STOP.has(w)));
   function similar(a, b) {
     if (!a.size || !b.size) return false;
     let inter = 0; for (const x of a) if (b.has(x)) inter++;
@@ -83,7 +85,7 @@
     saveTimer = setTimeout(() => pending && pending(), 300);
   }
   const flush = async () => { if (pending) await pending(); };
-  function stamp(key) { const gk = key.replace(/_x?\d+$/, ''); const t = TR.data.tracks.find((x) => gkey(x.groupId, x.track) === gk); if (t && t.key) TR.review.base[gk] = t.key; }
+  function stamp(key) { const gk = key.replace(/_x?\d+$/, ''); const t = TR.data.tracks.find((x) => ekey(x) === gk); if (t && t.key) TR.review.base[gk] = t.key; }
 
   // ---------- loading ----------
   function reset() {
@@ -108,7 +110,7 @@
     TR.leftOut = TR.data.tracks.reduce((a, t) => a + (t.leftOut || 0), 0);
     TR.running = !!TR.data.running || TR.running;
     TR.stale.clear();
-    for (const t of TR.data.tracks) { const gk = gkey(t.groupId, t.track); const b = TR.review.base[gk]; if (b && t.key && b !== t.key) TR.stale.add(gk); }
+    for (const t of TR.data.tracks) { const gk = ekey(t); const b = TR.review.base[gk]; if (b && t.key && b !== t.key) TR.stale.add(gk); }
     buildLines();
   }
 
@@ -116,21 +118,20 @@
   function buildLines() {
     const S = C().S;
     const lines = [];
-    TR.flagged = 0; TR.flaggedHidden = 0;
     for (const tr of TR.data.tracks || []) {
       const cam = S.cams.find((c) => c.id === tr.groupId); if (!cam) continue;
       const tk = cam.group.tracks.find((t) => t.index === tr.track);
       const gk = gkey(tr.groupId, tr.track);
       const sp = TR.spk[gk];
-      const stale = TR.stale.has(gk);
+      const ek = ekey(tr);
+      const stale = TR.stale.has(ek);
       // Lines that match a known noise pattern are numbered separately (x0, x1…) and shown marked, never dropped.
-      const all = [...tr.segments.map((s, idx) => [s, idx, `${gk}_${idx}`]), ...(tr.omitted || []).map((s, idx) => [s, idx, `${gk}_x${idx}`])];
+      const all = [...tr.segments.map((s, idx) => [s, idx, `${ek}_${idx}`]), ...(tr.omitted || []).map((s, idx) => [s, idx, `${ek}_x${idx}`])];
       all.forEach(([s, idx, key]) => {
         const flag = s.reason || null;
         const ed = stale ? null : (TR.review.lines[key] || null);
-        if (flag) { TR.flagged++; if (!TR.showFlagged && !ed) { TR.flaggedHidden++; return; } }
         const cluster = clusterFor(sp, s.s, s.e);
-        const base = { key, seg: idx, camId: cam.id, track: tr.track, mic: tk ? tk.friendly : '', cam, gk, cluster, conf: s.conf, machine: s.text, ed, flag: ed ? null : flag };
+        const base = { key, seg: idx, camId: cam.id, track: tr.track, mic: tk ? tk.friendly : '', cam, gk, lang: tr.lang || 'en', cluster, conf: s.conf, machine: s.text, ed, flag: ed ? null : flag };
         if (ed && ed.parts) {
           ed.parts.forEach((p, pi) => {
             if (p.deleted && !TR.showDeleted) return;
@@ -167,20 +168,25 @@
     const kept = [];
     for (const g of groups) {
       let rep = g[0];
-      for (const x of g) if (x.conf * x.text.length > rep.conf * rep.text.length * 1.15) rep = x;
+      for (const x of g) if (rep.flag && !x.flag) rep = x; else if (!!x.flag === !!rep.flag && x.conf * x.text.length > rep.conf * rep.text.length * 1.15) rep = x;
       rep.alts = g.filter((x) => x !== rep);
       kept.push(rep);
     }
     kept.sort((a, b) => lineT(a) - lineT(b));
-    kept.forEach((l, k) => { l.n = k + 1; }); // running line numbers, like a pleading page
-    TR.lines = kept;
+    // Running line numbers, like a pleading page. Deleted lines have none, so showing them never changes a cite.
+    // Possible-noise lines keep their number while hidden, for the same reason.
+    let num = 0;
+    kept.forEach((l) => { l.n = l.deleted ? null : ++num; });
+    TR.flagged = kept.filter((l) => l.flag).length;
+    TR.flaggedHidden = TR.showFlagged ? 0 : TR.flagged;
+    TR.lines = TR.showFlagged ? kept : kept.filter((l) => !l.flag);
     if (window.BCS.captions) setTimeout(() => window.BCS.captions.update(), 0); // on-screen captions follow edits
   }
 
   // ---------- one line ----------
   const LINES_PER_PAGE = 25;
-  const pageOf = (l) => Math.ceil(l.n / LINES_PER_PAGE);
-  const lineOnPage = (l) => ((l.n - 1) % LINES_PER_PAGE) + 1;
+  const pageOf = (l) => (l.n == null ? null : Math.ceil(l.n / LINES_PER_PAGE));
+  const lineOnPage = (l) => (l.n == null ? null : ((l.n - 1) % LINES_PER_PAGE) + 1);
 
   function lineHtml(l, i) {
     const editing = TR.editing === l.key + (l.part != null ? '#' + l.part : '');
@@ -206,7 +212,7 @@
     const alts = l.alts.length ? `<span class="alts" title="Also picked up by: ${esc(l.alts.map((a) => a.cam.shortLabel + (a.mic ? ' (' + a.mic + ')' : '')).join(', '))}">+${l.alts.length}</span>` : '';
     const tag = l.deleted ? '<span class="edtag del">Deleted</span>' : l.edited ? `<span class="edtag" title="Machine text: ${esc(l.machine)}">Edited</span>` : l.flag ? `<span class="edtag" title="${l.flag === 'repeat' ? 'The same line several times in a row. It may really have been repeated, or the software may have repeated it over noise.' : 'A phrase the software sometimes makes up over noise. It may also have been said.'} Listen before relying on it.">Check audio</span>` : '';
     return `<div class="tl ${l.deleted ? 'deleted' : ''} ${editing ? 'editing' : ''} ${TR.sel.has(editKeyOf(l)) ? 'sel' : ''}" data-i="${i}">
-      <span class="tl-num" title="Page ${pageOf(l)}, line ${lineOnPage(l)}">${l.n}</span>
+      <span class="tl-num" title="${l.n == null ? 'Deleted' : `Page ${pageOf(l)}, line ${lineOnPage(l)}`}">${l.n == null ? '' : l.n}</span>
       <button class="tl-time mono" title="Jump here">${C().hms(Math.max(0, lineT(l)))}</button>
       <div class="tl-meta">${chip}<span class="cam">${C().ctab(l.cam, true)}${esc(l.cam.shortLabel)}${l.mic ? ` <em>${esc(l.mic)}</em>` : ''}</span>${tag}${alts}${editing ? '' : '<button class="pen" data-act="edit" title="Edit this line">✎</button>'}</div>
       ${body}</div>`;
@@ -224,7 +230,7 @@
     TR.vis = vis; TR.matchCount = vis.length;
     if (!TR.lines.length) { box.innerHTML = ''; S.timeline && S.timeline.setMarks([]); return; }
     let lastPage = 0;
-    box.innerHTML = vis.length ? vis.map((l, i) => { const pg = pageOf(l); const mark = pg !== lastPage ? `<div class="tl-page">Page ${pg}</div>` : ''; lastPage = pg; return mark + lineHtml(l, i); }).join('') : `<div class="hint" style="padding:18px 2px 18px 58px">No matches.</div>`;
+    box.innerHTML = vis.length ? vis.map((l, i) => { const pg = pageOf(l) || lastPage; const mark = pg !== lastPage ? `<div class="tl-page">Page ${pg}</div>` : ''; lastPage = pg; return mark + lineHtml(l, i); }).join('') : `<div class="hint" style="padding:18px 2px 18px 58px">No matches.</div>`;
     const cnt = $('#tr-count'); if (cnt) cnt.textContent = TR.q ? `${vis.length} match${vis.length === 1 ? '' : 'es'}` : `${vis.length} lines`;
     if (cnt && TR.flaggedHidden) cnt.textContent += ` · ${TR.flaggedHidden} possible-noise line${TR.flaggedHidden === 1 ? '' : 's'} hidden`;
     S.timeline && S.timeline.setMarks(TR.q ? vis.map(lineT) : []);
@@ -383,7 +389,7 @@
     const bar = $('#tr-selbar'); if (!bar) return;
     const n = selectedLines().length;
     bar.hidden = n === 0;
-    const c = $('#tr-selcount', bar); if (c) c.textContent = `${n} line${n === 1 ? '' : 's'} selected`;
+    const c = $('#tr-selcount', bar); if (c) c.textContent = `${n} selected`;
   }
   function toggleSel(l, i) { const k = editKeyOf(l); if (TR.sel.has(k)) TR.sel.delete(k); else TR.sel.add(k); TR.lastSelIdx = i; refreshSel(); }
   function rangeSel(i) {
@@ -764,9 +770,78 @@
     }
     if (edited.length) {
       out.push(''); out.push('--- REVIEWER EDITS: ORIGINAL MACHINE TEXT ---');
-      for (const l of edited) out.push(`${pageOf(l)}:${String(lineOnPage(l)).padStart(2)}  [${hms(Math.max(0, lineT(l)))}] Camera ${l.cam.letter}: ${l.machine}${l.deleted ? '  → DELETED' : l.split ? '  → SPLIT' : ''}`);
+      for (const l of edited) out.push(`${l.n == null ? '--' : `${pageOf(l)}:${String(lineOnPage(l)).padStart(2)}`}  [${hms(Math.max(0, lineT(l)))}] Camera ${l.cam.letter}: ${l.machine}${l.deleted ? '  → DELETED' : l.split ? '  → SPLIT' : ''}`);
     }
     return out.join('\n') + '\n';
+  }
+
+  // ---------- Word ----------
+  const citeOf = (a, b) => (a === b ? `${pageOf(a)}:${lineOnPage(a)}` : pageOf(a) === pageOf(b) ? `${pageOf(a)}:${lineOnPage(a)}–${lineOnPage(b)}` : `${pageOf(a)}:${lineOnPage(a)}–${pageOf(b)}:${lineOnPage(b)}`);
+  // `picked`: the selected lines, or null for the whole transcript.
+  function wordModel(picked) {
+    const S = C().S, hms = C().hms, NT = window.BCS.notes, clock = !!NT.N.clock;
+    const lines = (picked || TR.lines).filter((l) => l.n != null);
+    const full = !picked;
+    const who = (l) => (l.person ? displayName(l.person) + (l.person.auto ? ' (unconfirmed)' : '') : '');
+    const cols = [{ label: 'Line', w: 7 }, { label: 'Elapsed', w: 10 }, ...(clock ? [{ label: 'Time of day', w: 13 }] : []), { label: 'Cam', w: 6 }, { label: 'Speaker', w: 18 }, { label: 'Words', w: clock ? 46 : 59 }];
+    const row = (l) => [String(lineOnPage(l)), hms(Math.max(0, lineT(l))), ...(clock ? [NT.clockText(lineT(l))] : []), l.cam.letter, who(l), l.text + (l.edited ? ' *' : '') + (l.flag ? ' [check audio]' : '')];
+    // full transcript: one block per page of 25 lines; excerpt: one block per unbroken run of lines
+    const runs = [];
+    for (const l of lines) { const r = runs[runs.length - 1], p = r && r[r.length - 1]; if (p && (full ? pageOf(p) === pageOf(l) : p.n + 1 === l.n)) r.push(l); else runs.push([l]); }
+    const edited = lines.filter((l) => l.edited);
+    const langs = [...new Set(lines.map((l) => l.lang).filter((x) => x && x !== 'en'))];
+    const blocks = [
+      { h: `${full ? 'Transcript' : 'Transcript excerpts'}: ${S.project.name}` },
+      { p: 'Machine-generated transcript. Verify every passage against the recording before relying on it.', bold: true },
+      { p: `Cites are page:line of the BodyCamSync transcript, ${LINES_PER_PAGE} lines to a page, as it stood on ${new Date().toLocaleString()} with repeated lines ${TR.hideRepeats ? 'combined' : 'shown separately'}. A long line can take more than one printed row. Later corrections can change the numbering${full ? '' : ', so save the full transcript at the same time'}.`, small: true },
+      { p: 'Elapsed time runs from the start of the earliest camera and is good to about a second. Speaker names were assigned by the reviewer. “Speaker N (unconfirmed)” is a voice grouped by the computer, not an identification.', small: true },
+      ...(clock ? [{ p: NT.clockBasis(), small: true }] : []),
+      ...(langs.length ? [{ p: `Some words are in ${langs.map(langName).join(', ')}, as recognized by the computer. They are not translated.`, small: true }] : []),
+      ...(lines.some((l) => l.flag) ? [{ p: 'Lines marked [check audio] match patterns the software sometimes makes up over noise. They may also have been said.', small: true }] : []),
+      ...(TR.leftOut ? [{ p: `Not included: an earlier version of the app left out up to ${TR.leftOut} line(s) that looked like noise. Transcribe again to see them.`, small: true }] : []),
+      ...(TR.flaggedHidden ? [{ p: `Not included: ${TR.flaggedHidden} line(s) of possible noise that were hidden when this was saved. They keep their line numbers, so the numbering skips them.`, small: true }] : []),
+      NT.camerasBlock(),
+    ];
+    runs.forEach((r, i) => {
+      if (full) blocks.push({ pageBreak: true });
+      blocks.push({ sub: full ? `Page ${pageOf(r[0])}` : citeOf(r[0], r[r.length - 1]) }, { table: { cols: full ? cols : cols.map((c, k) => (k ? c : { ...c, label: 'Cite', w: 9 })), rows: r.map((l) => (full ? row(l) : [citeOf(l, l), ...row(l).slice(1)])), size: full ? 18 : 20 } });
+    });
+    if (edited.length) {
+      if (full) blocks.push({ pageBreak: true });
+      blocks.push({ sub: '* Lines corrected by the reviewer: original machine text' }, { table: { cols: [{ label: 'Cite', w: 10 }, { label: 'Machine text', w: 90 }], rows: edited.map((l) => [citeOf(l, l), l.machine]), size: 18 } });
+    }
+    // the printed sheets don't match the transcript's own page numbers, so they aren't numbered
+    return { title: full ? 'Transcript' : 'Transcript excerpts', footer: `${S.project.name}: machine-generated transcript`, numberPages: false, blocks };
+  }
+  function exportWord(picked) {
+    if (picked && !picked.some((l) => l.n != null)) { C().toast('Select at least one line that isn’t deleted.'); return null; }
+    return window.BCS.notes.saveDoc(`${picked ? 'Transcript excerpts' : 'Transcript'} - ${C().S.project.name}.docx`, wordModel(picked));
+  }
+
+  // ---------- languages ----------
+  // What the speech model can write down. It has no Hmong, Karen or Oromo.
+  const LANGS = { en: 'English', auto: 'Detect automatically', es: 'Spanish', so: 'Somali', am: 'Amharic', ar: 'Arabic', yue: 'Cantonese', zh: 'Mandarin Chinese', fr: 'French', de: 'German', ht: 'Haitian Creole', hi: 'Hindi', km: 'Khmer', ko: 'Korean', lo: 'Lao', my: 'Burmese', ne: 'Nepali', fa: 'Persian or Dari', ps: 'Pashto', pl: 'Polish', pt: 'Portuguese', ru: 'Russian', sw: 'Swahili', tl: 'Tagalog', th: 'Thai', uk: 'Ukrainian', ur: 'Urdu', vi: 'Vietnamese' };
+  const langName = (c) => (c === 'auto' ? 'a language detected automatically' : LANGS[c] || c);
+  function langRows() {
+    const S = C().S, langs = window.BCS.notes.N.langs || {};
+    return S.cams.flatMap((c) => c.group.tracks.filter((t) => !t.silent).map((t) => ({ gk: gkey(c.id, t.index), cam: c, tk: t, lang: langs[gkey(c.id, t.index)] || 'en' })));
+  }
+  function fillLangs() {
+    const box = $('#tr-langs'); if (!box) return;
+    const rows = langRows(); if (!rows.length || !window.BCS.notes.N.ready) { box.innerHTML = ''; return; }
+    const names = [...new Set(rows.map((r) => LANGS[r.lang] || r.lang))].join(', ');
+    const opts = (v) => Object.entries(LANGS).map(([k, n]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${n}</option>`).join('');
+    const heard = (r) => { const t = (TR.data.tracks || []).find((x) => gkey(x.groupId, x.track) === r.gk); return r.lang === 'auto' && t && t.heard ? ` <em>heard as ${esc(LANGS[t.heard] || t.heard)}</em>` : ''; };
+    box.innerHTML = `<button class="people-bar" id="lg-btn"><span>Language</span><span class="hint">${esc(names)}</span><span class="chev ${TR.langOpen ? 'open' : ''}">›</span></button>${TR.langOpen ? `<div class="people">
+      <p class="hint" style="margin-top:0">Choose the language spoken on each microphone, then transcribe it. Each language keeps its own transcript and corrections, so you can switch back. Words are written in the language spoken and are not translated. Automatic picks one language for the whole recording.</p>
+      <p class="hint">Hmong, Karen and Oromo are not supported. Have a qualified interpreter check anything you plan to rely on.</p>
+      ${rows.map((r) => `<div class="lg-row"><span>${C().ctab(r.cam, true)} ${esc(r.cam.shortLabel)}<em> ${esc(r.tk.friendly)}</em>${heard(r)}</span><select data-gk="${r.gk}" ${TR.running ? 'disabled' : ''}>${opts(r.lang)}</select></div>`).join('')}</div>` : ''}`;
+    $('#lg-btn').onclick = () => { TR.langOpen = !TR.langOpen; fillLangs(); };
+    $$('select[data-gk]', box).forEach((s) => { s.onchange = async () => {
+      TR.editing = null; TR.sel.clear();
+      await window.BCS.notes.setLangs({ ...(window.BCS.notes.N.langs || {}), [s.dataset.gk]: s.value });
+      await load(); C().renderPanel();
+    }; });
   }
 
   // ---------- history ----------
@@ -782,8 +857,9 @@
   function panel(p) {
     const S = C().S;
     S.tr = TR;
-    p.innerHTML = `<div class="tr-head"><div class="section-label">Transcript</div><div class="tr-tools"><label class="follow"><button class="toggle ${TR.follow ? 'on' : ''}" id="tr-follow" aria-label="Follow playback"></button><span>Follow</span></label><button class="btn small ghost" id="tr-undo" title="Undo the last edit (${window.BCS_KEYS.mod}Z)">Undo</button><button class="btn small ghost" id="tr-export" ${TR.lines.length ? '' : 'disabled'}>Export…</button></div></div>
+    p.innerHTML = `<div class="tr-head"><div class="section-label">Transcript</div><div class="tr-tools"><label class="follow"><button class="toggle ${TR.follow ? 'on' : ''}" id="tr-follow" aria-label="Follow playback"></button><span>Follow</span></label><button class="btn small ghost" id="tr-undo" title="Undo the last edit (${window.BCS_KEYS.mod}Z)">Undo</button><button class="btn small ghost" id="tr-export" ${TR.lines.length ? '' : 'disabled'}>Text…</button><button class="btn small ghost" id="tr-word" title="Save the whole transcript as a Word document" ${TR.lines.length ? '' : 'disabled'}>Word…</button></div></div>
       <div id="tr-status"></div>
+      <div id="tr-langs" class="tr-langs"></div>
       <div class="tr-controls" ${TR.lines.length ? '' : 'hidden'}>
         <input id="tr-q" class="search" type="search" placeholder="Search words or speakers" value="${esc(TR.q)}" spellcheck="false">
         <div class="tr-chips">${S.cams.filter((c) => (TR.data.tracks || []).some((t) => t.groupId === c.id)).map((c) => `<button class="chipbtn ${TR.off.has(c.id) ? '' : 'on'}" data-cam="${c.id}" style="--cam:${c.color}">${C().ctab(c, true)}${esc(c.shortLabel)}</button>`).join('')}</div>
@@ -792,11 +868,13 @@
         <div id="tr-people" class="people" hidden></div>
       </div>
       <div id="tr-list" class="tr-list"></div>
-      <div id="tr-selbar" class="selbar" hidden><span id="tr-selcount"></span><span class="grow"></span><button class="btn small" id="sel-assign">Assign speaker…</button><button class="btn small ghost" id="sel-delete">Delete</button><button class="btn small ghost" id="sel-clear">Clear</button></div>
-      ${TR.lines.length ? `<div class="tr-foot"><div class="row"><label class="follow"><button class="toggle ${TR.showDeleted ? 'on' : ''}" id="tr-deleted" aria-label="Show deleted lines"></button><span>Show deleted lines</span></label>${TR.flagged ? `<label class="follow"><button class="toggle ${TR.showFlagged ? 'on' : ''}" id="tr-flagged" aria-label="Show possible noise"></button><span>Show possible noise (${TR.flagged})</span></label>` : ''}<button class="linkbtn" id="tr-hist">Edit history</button></div>
+      <div id="tr-selbar" class="selbar" hidden><span id="tr-selcount"></span><span class="grow"></span><button class="btn small" id="sel-word" title="Save the selected lines, with page and line cites">Word…</button><button class="btn small" id="sel-assign">Speaker…</button><button class="btn small ghost" id="sel-delete">Delete</button><button class="btn small ghost" id="sel-clear">Clear</button></div>
+      ${TR.lines.length || TR.flagged ? `<div class="tr-foot"><div class="row"><label class="follow"><button class="toggle ${TR.showDeleted ? 'on' : ''}" id="tr-deleted" aria-label="Show deleted lines"></button><span>Show deleted lines</span></label>${TR.flagged ? `<label class="follow"><button class="toggle ${TR.showFlagged ? 'on' : ''}" id="tr-flagged" aria-label="Show possible noise"></button><span>Show possible noise (${TR.flagged})</span></label>` : ''}<button class="linkbtn" id="tr-hist">Edit history</button></div>
         <div id="tr-history" class="history" hidden></div>
-        <div class="hint" style="margin-top:10px">Machine-generated and imperfect, especially in noise. Faded words are low-confidence. Double-click any line to correct it. ${window.BCS_KEYS.mod === '⌘' ? '⌘' : 'Ctrl'}-click or Shift-click lines to select several, then reassign them together. Your corrections are kept separately and the original text is never overwritten. Always check against the audio.</div></div>` : ''}`;
-    fillStatus(); fillList(); fillPeople(); refreshSel();
+        <div class="hint" style="margin-top:10px">Machine-generated and imperfect, especially in noise. Faded words are low-confidence. Double-click any line to correct it. ${window.BCS_KEYS.mod === '⌘' ? '⌘' : 'Ctrl'}-click or Shift-click lines to select several, then reassign them together or save them to Word with cites. Your corrections are kept separately and the original text is never overwritten. Always check against the audio.</div></div>` : ''}`;
+    fillStatus(); fillLangs(); fillList(); fillPeople(); refreshSel();
+    $('#tr-word').onclick = () => exportWord(null);
+    $('#sel-word').onclick = () => exportWord(selectedLines());
     $('#sel-assign').onclick = (e) => openMenu(null, e.currentTarget, true);
     $('#sel-delete').onclick = bulkDelete;
     $('#sel-clear').onclick = clearSel;
@@ -862,7 +940,7 @@
     if (m.state === 'error') { TR.error = m.error; TR.running = false; C().toast('Transcription stopped: ' + m.error, 8000); }
     if (m.state === 'done') { await load(); if (S.tab === 'transcript' && !TR.editing) C().renderPanel(); }
     if (m.state === 'finished' || m.state === 'cancelled') {
-      TR.running = false; await load();
+      TR.running = false; await load(); TR.running = false; // an earlier load may still have been reporting "running"
       if (S.tab === 'transcript') C().renderPanel();
       const expected = TR.data.expected || 0;
       if (m.state === 'finished' && expected && (TR.data.tracks || []).length >= expected && Object.keys(TR.spk).length < expected && !TR.error) startSpeakers();
@@ -898,5 +976,5 @@
   });
 
   window.BCS = window.BCS || {};
-  window.BCS.transcript = { reset, load, flush, panel, markNow, TR, buildLines, exportText, mergePeople, undoLast };
+  window.BCS.transcript = { reset, load, flush, panel, markNow, TR, buildLines, exportText, exportWord, wordModel, fillLangs, mergePeople, undoLast };
 })();

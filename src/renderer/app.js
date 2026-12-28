@@ -4,6 +4,7 @@
   const bcs = window.bcs;
   const TX = () => window.BCS.transcript;
   const CC = () => window.BCS.captions;
+  const NT = () => window.BCS.notes;
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -295,6 +296,7 @@
       const paths = Array.from((e.dataTransfer && e.dataTransfer.files) || []).map((f) => bcs.pathForFile(f)).filter(Boolean);
       if (paths.length) openFolder(paths.length === 1 ? paths[0] : paths);
     });
+    $('#search-all').onclick = () => window.BCS.searchAll.open();
     bcs.on('menu:open', chooseFolder);
     bcs.on('menu:openFiles', chooseFiles);
     bcs.on('menu:backup', () => caseFile('case:backup'));
@@ -426,6 +428,8 @@
     if (notes.length) toast(notes.join(' '), 14000);
     TX().reset();
     CC().reset();
+    NT().reset(); S.timeline.setNotes([]); S.timeline.setRange(null, null); S.timeline.setClock(null);
+    NT().load();
     TX().load().then(() => { if (S.tab === 'transcript' || S.tab === 'playback') renderPanel(); CC().refresh(); updateTransport(); });
     if (!S._trWired) { S._trWired = true; S.engine.on('time', throttle(() => TX().markNow(false), 250)); }
     // Make local copies in the background (they make seeking instant), and measure seek speed meanwhile.
@@ -552,7 +556,9 @@
     const T = S.engine.T;
     const tc = hms(T, true);
     if (tc !== lastText) { $('#timecode').textContent = tc; lastText = tc; }
-    $('#timecode-sub').textContent = 'of ' + hms(S.engine.duration);
+    const tod = NT().clockText(T);
+    $('#timecode-sub').textContent = (tod ? tod + '  ·  ' : '') + 'of ' + hms(S.engine.duration);
+    NT().onTime();
     for (const c of S.cams) {
       if (!c.visible || !c.tile) continue;
       const l = T - c.start;
@@ -572,6 +578,8 @@
     $('#vol').oninput = (e) => { S.engine.setVolume(parseFloat(e.target.value)); updateTransport(); };
     $$('#mode-seg button').forEach((b) => { b.onclick = () => setMode(b.dataset.mode); });
     $('#btn-cc').onclick = toggleCaptions;
+    $('#btn-mark').innerHTML = I.bookmark(16);
+    $('#btn-mark').onclick = () => NT().key('m');
     S.engine.on('time', onTime);
     S.engine.on('time', throttle(() => CC().update(), 90));
     S.engine.on('state', updateTransport);
@@ -596,6 +604,7 @@
       else if (k === 'Home') S.engine.seek(0, { precise: true });
       else if (k === 'g' || k === 'G') setMode(S.mode === 'grid' ? 'focus' : 'grid');
       else if (!meta && (k === 'c' || k === 'C')) toggleCaptions();
+      else if (!meta && !e.altKey && /^[mio]$/i.test(k)) { e.preventDefault(); NT().key(k.toLowerCase()); }
       else if (k === 'Tab') { e.preventDefault(); const vis = S.cams.filter((c) => c.visible); const i = vis.findIndex((c) => c.id === S.engine.activeId); selectCam(vis[(i + (e.shiftKey ? -1 : 1) + vis.length) % vis.length].id); }
       else if (!meta && /^[1-9]$/.test(k)) { const c = S.cams[parseInt(k, 10) - 1]; if (c) selectCam(c.id); }
     });
@@ -612,7 +621,7 @@
     const p = $('#panel');
     if (!S.project) return;
     const scroll = p.scrollTop;
-    ({ cameras: panelCameras, transcript: (el) => TX().panel(el), sync: panelSync, playback: panelPlayback, files: panelFiles }[S.tab])(p);
+    ({ cameras: panelCameras, transcript: (el) => TX().panel(el), notes: (el) => NT().panel(el), sync: panelSync, playback: panelPlayback, files: panelFiles }[S.tab])(p);
     p.scrollTop = scroll;
   }, 120);
 
@@ -647,7 +656,9 @@
       <span class="kbd">J  L</span><span>Ten seconds back / forward</span>
       <span class="kbd">1 – 9</span><span>Switch camera and sound</span>
       <span class="kbd">Tab</span><span>Next camera</span>
-      <span class="kbd">G</span><span>Grid or single view</span></div>`;
+      <span class="kbd">G</span><span>Grid or single view</span>
+      <span class="kbd">M</span><span>Bookmark this moment</span>
+      <span class="kbd">I  O</span><span>Clip start / end</span></div>`;
     p.innerHTML = h;
     $$('.cam-row', p).forEach((row) => {
       const id = row.dataset.id;
@@ -863,8 +874,9 @@
     let h = `<div class="section-label group-title">Integrity</div><div class="card">
       <p>Your originals are opened read-only. A fingerprint (SHA-256) of each file lets you show later that nothing changed.</p>`;
     if (hs.running) h += `<div class="progress"><div style="width:${Math.round(hs.overall * 100)}%"></div></div><div class="row" style="margin-top:10px"><span class="hint">${Math.round(hs.overall * 100)}% of ${bytes(S.project.groups.reduce((a, g) => a + g.files.reduce((b, f) => b + f.size, 0), 0))}</span><button class="btn small" id="hash-cancel">Stop</button></div>`;
-    else h += `<div class="row"><span class="hint">Reads every file once; can take a while on a network drive.</span><button class="btn small" id="hash-start">Fingerprint originals</button></div>`;
+    else h += `<div class="row"><span class="hint">Reads every file once; can take a while on a network drive.</span><button class="btn small" id="hash-start" ${window.BCS.integrity.running() ? 'disabled' : ''}>Fingerprint originals</button></div>`;
     h += `</div>`;
+    h += `<div class="section-label group-title">Re-check</div>${window.BCS.integrity.html(hs.running)}`;
     const WHY = {
       unreadable: 'Could not be read. The file may be damaged, incomplete, or still copying.',
       format: 'This app does not open this video format.',
@@ -893,6 +905,7 @@
       }
     }
     p.innerHTML = h;
+    window.BCS.integrity.bind(p);
     const hsb = $('#hash-start'); if (hsb) hsb.onclick = () => { S.hash = { running: true, overall: 0, files: {} }; bcs.invoke('hash:start', S.project.id); renderPanel(); };
     const hcb = $('#hash-cancel'); if (hcb) hcb.onclick = () => bcs.invoke('hash:cancel');
     $$('.file [data-act=reveal]', p).forEach((b) => { b.onclick = () => bcs.invoke('shell:reveal', b.closest('.file').dataset.path); });
@@ -936,7 +949,7 @@
     $$('#tabs button').forEach((b) => { b.onclick = () => selectTab(b.dataset.tab); });
     renderTitlebar();
     window.BCS.app = { S, openFolder, setMode, selectTab, selectCam, runBenchmark, hms, toast };
-    window.BCS.ctx = { S, hms, toast, debounce, selectCam, renderPanel, ctab };
+    window.BCS.ctx = { S, hms, toast, debounce, selectCam, selectTab, renderPanel, ctab, refreshTime: onTime };
     if (bcs.autotest) window.BCS.autotestReady = true;
   }
   init();
