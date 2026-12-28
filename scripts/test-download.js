@@ -1,7 +1,7 @@
 'use strict';
 // Model downloads: a file appears only when it is whole and is the expected one, and every failure ends with a message
 // the user can act on. Uses a small server on this computer, so it needs no network.
-//   node scripts/test-download.js   (part of npm test)
+//   node scripts/test-download.js   (part of npm run smoke)
 const assert = require('assert');
 const crypto = require('crypto');
 const fs = require('fs');
