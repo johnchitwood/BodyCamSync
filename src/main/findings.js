@@ -1,5 +1,5 @@
 'use strict';
-// Data for the Analysis tab.
+// Data for Gaps, Moments, Timer and Listening (Advanced menu).
 //  * findings.json: what the reviewer entered (timer events, confirmed or dismissed key moments). Written only when the
 //    reviewer does something, never just because a case was opened.
 //  * the sound check: where each audio track goes silent. Cached beside the prepared audio it was measured from.

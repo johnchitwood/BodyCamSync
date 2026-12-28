@@ -8,7 +8,7 @@ const arg = (name) => {
 };
 const EVENTS =['analysis:progress', 'proxy:progress', 'hash:progress', 'transcript:progress', 'transcript:model', 'speakers:progress', 'speakers:model', 'menu:open', 'menu:openFiles', 'menu:openRecent', 'menu:shortcuts', 'menu:backup', 'menu:restore', 'compact:progress', 'menu:searchAll', 'verify:progress', 'exhibit:progress', 'cases:copied', 'vision:progress', 'vision:model'];
 
-// Analysis tab
+// Advanced menu, Analysis
 INVOKE.push('findings:get', 'findings:save', 'findings:sound', 'findings:export', 'listening:status', 'listening:build', 'listening:cancel', 'listening:remove');
 EVENTS.push('listening:progress');
 contextBridge.exposeInMainWorld('bcs', {

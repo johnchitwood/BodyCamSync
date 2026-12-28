@@ -40,7 +40,7 @@ const IS_MAC = process.platform === 'darwin';
 // always paper on these systems, with near-black button symbols, so the buttons never land on navy.
 // (Recolouring the buttons at runtime with setTitleBarOverlay is unreliable on Windows: the symbols
 // could stay dark on the navy bar until hovered, which made minimize and maximize invisible.)
-const PAPER = { color: '#f6f7f5', symbolColor: '#0b1118', height: 44 };
+const PAPER = { color: '#ffffff', symbolColor: '#000000', height: 42 }; // 42: the bar's black rule runs on beneath the buttons
 
 function createWindow() {
   win = new BrowserWindow({
@@ -49,7 +49,7 @@ function createWindow() {
     minWidth: 1100,
     minHeight: 680,
     show: false,
-    backgroundColor: '#0d0e10',
+    backgroundColor: '#e6e6e6',
     ...(IS_MAC
       ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 17 } }
       // Windows/Linux: our own title bar, with the system window buttons drawn over its right end
@@ -344,7 +344,7 @@ ipcMain.handle('project:setPrefs', (_e, id, prefs) => {
   const p = store.load(id); if (!p) return false;
   p.prefs = prefs; store.save(id, p); return true;
 });
-// Analysis tab: gaps, key moments, stop timer, clearer listening copies
+// Advanced menu, Analysis: gaps, key moments, stop timer, clearer listening copies
 const findings = require('./findings');
 const listening = require('./listening');
 app.on('will-quit', () => listening.cancel());
