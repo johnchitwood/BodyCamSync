@@ -7,13 +7,12 @@
 //   YuNet  (Shiqi Yu / OpenCV Zoo, MIT)    finds faces and the eyes, nose and mouth in them
 //   SFace  (OpenCV Zoo, Apache-2.0)        turns a face into 128 numbers that can be compared with other faces
 const { fork } = require('child_process');
-const crypto = require('crypto');
 const fs = require('fs');
-const https = require('https');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const media = require('./media');
 const store = require('./store');
+const { download } = require('./download');
 
 const VERSION = 1;
 const YOLOX = 'https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/';
@@ -41,22 +40,6 @@ function status() {
 }
 
 // ---------- model download ----------
-function fetchTo(url, dest, onBytes, redirects = 6) {
-  return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers: { 'User-Agent': 'BodyCamSync' } }, (res) => {
-      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) { res.resume(); return resolve(fetchTo(new URL(res.headers.location, url).href, dest, onBytes, redirects - 1)); }
-      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`Download failed (HTTP ${res.statusCode})`)); }
-      const h = crypto.createHash('sha256'), out = fs.createWriteStream(dest);
-      res.on('data', (d) => { h.update(d); onBytes(d.length); });
-      res.on('aborted', () => reject(new Error('The download was interrupted')));
-      res.on('error', reject); out.on('error', reject);
-      out.on('finish', () => resolve(h.digest('hex')));
-      res.pipe(out);
-    });
-    req.setTimeout(60000, () => req.destroy(new Error('The download stopped responding')));
-    req.on('error', reject);
-  });
-}
 let downloading = false;
 async function downloadModels(emit) {
   if (downloading) return;
@@ -65,10 +48,7 @@ async function downloadModels(emit) {
   let got = 0, last = 0;
   try {
     for (const m of need) {
-      const part = modelPath(m) + '.part';
-      const sha = await fetchTo(m.url, part, (n) => { got += n; const now = Date.now(); if (now - last > 250) { last = now; emit({ state: 'downloading', pct: Math.min(1, got / total) }); } });
-      if (sha !== m.sha256) { fs.rmSync(part, { force: true }); throw new Error(`${m.file} did not match its expected fingerprint, so it was not used.`); }
-      fs.renameSync(part, modelPath(m));
+      await download(m.url, modelPath(m), m, (n) => { got += n; const now = Date.now(); if (now - last > 250) { last = now; emit({ state: 'downloading', pct: Math.min(1, got / total) }); } });
     }
     emit({ state: 'ready', pct: 1 });
   } catch (e) { emit({ state: 'error', error: e.message }); } finally { downloading = false; }

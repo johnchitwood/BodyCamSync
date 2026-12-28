@@ -4,13 +4,15 @@ const { fork } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const https = require('https');
 const store = require('./store');
+const { download } = require('./download');
 const { caseQueue } = require('./caseQueue');
 
 const SEG_DIR = 'sherpa-onnx-pyannote-segmentation-3-0';
+const SEG_TAR = { size: 6958444, sha256: '24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488' };
 const SEG_TAR_URL = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2';
 const EMB_NAME = process.env.BCS_EMB || 'wespeaker_en_voxceleb_resnet34_LM.onnx';
+const EMB = process.env.BCS_EMB ? {} : { size: 26530589, sha256: 'ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b' }; // another model has another fingerprint
 const EMB_URL = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/' + EMB_NAME;
 const THRESHOLD = Number(process.env.BCS_SPK_THRESHOLD || 0.4);
 const MIN_CLUSTER_SEC = 10;
@@ -22,33 +24,19 @@ const embModel = () => path.join(modelsDir(), EMB_NAME);
 
 function status() { return { segModel: fs.existsSync(segModel()), embModel: fs.existsSync(embModel()), ready: fs.existsSync(segModel()) && fs.existsSync(embModel()) }; }
 
-function download(url, dest, onProgress, redirects = 6) {
-  return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers: { 'User-Agent': 'BodyCamSync' } }, (res) => {
-      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) { res.resume(); return resolve(download(new URL(res.headers.location, url).href, dest, onProgress, redirects - 1)); }
-      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`Download failed (HTTP ${res.statusCode})`)); }
-      const total = Number(res.headers['content-length']) || 0;
-      const out = fs.createWriteStream(dest + '.part');
-      let n = 0, last = 0;
-      res.on('data', (d) => { n += d.length; const t = Date.now(); if (total && t - last > 250) { last = t; onProgress(n / total); } });
-      res.pipe(out);
-      out.on('finish', () => { fs.renameSync(dest + '.part', dest); resolve(); });
-      out.on('error', reject); res.on('error', reject);
-    });
-    req.on('error', reject);
-  });
-}
-
 async function downloadModels(emit) {
-  const md = modelsDir();
+  const md = modelsDir(), needSeg = !fs.existsSync(segModel()), needEmb = !fs.existsSync(embModel());
+  const total = ((needSeg && SEG_TAR.size) || 0) + ((needEmb && EMB.size) || 0) || 1;
+  let got = 0, last = 0;
+  const onBytes = (n) => { got += n; const t = Date.now(); if (t - last > 250) { last = t; emit({ state: 'downloading', pct: Math.min(1, got / total) }); } };
   try {
-    if (!fs.existsSync(segModel())) {
+    if (needSeg) {
       const tar = path.join(md, 'seg.tar.bz2');
-      await download(SEG_TAR_URL, tar, (p) => emit({ state: 'downloading', pct: p * 0.2 }));
+      await download(SEG_TAR_URL, tar, SEG_TAR, onBytes);
       await new Promise((res, rej) => { const c = require('child_process').spawn('tar', ['xjf', tar, '-C', md]); c.on('close', (code) => (code === 0 ? res() : rej(new Error('Could not unpack the speaker model')))); });
       fs.rmSync(tar, { force: true });
     }
-    if (!fs.existsSync(embModel())) await download(EMB_URL, embModel(), (p) => emit({ state: 'downloading', pct: 0.2 + p * 0.8 }));
+    if (needEmb) await download(EMB_URL, embModel(), EMB, onBytes);
     emit({ state: 'ready', pct: 1 });
   } catch (e) { emit({ state: 'error', error: e.message }); }
 }
