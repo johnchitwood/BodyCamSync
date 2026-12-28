@@ -25,7 +25,7 @@
   // ---------- helpers ----------
   const bytes = (n) => (n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(0) + ' MB' : Math.round(n / 1e3) + ' KB');
   const hms = (t, ms = false) => {
-    t = Math.max(0, t);
+    t = Math.max(0, t) + 1e-6; // sync leaves times like 37.9999999, which are 38
     const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = Math.floor(t % 60);
     const base = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
     return ms ? base + '.' + String(Math.floor((t % 1) * 1000)).padStart(3, '0') : base;
@@ -726,6 +726,7 @@
     VZ().marks();
     if (S.timeline) S.timeline.invalidate(); // timer events are drawn only while the Timer is open
     renderPanel();
+    if (t === 'transcript') { TX().TR.lastScroll = 0; TX().markNow(true); } // open at the line being spoken
   }
 
   // ---- the Advanced menu ----
