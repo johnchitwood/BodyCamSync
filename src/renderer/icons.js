@@ -28,6 +28,7 @@
     plus: (s = 14) => svg('<path d="M8 3v10M3 8h10"/>', s),
     captions: (s = 16) => svg('<rect x="1.8" y="3.2" width="12.4" height="9.6" rx="1.6"/><path d="M7 6.6a1.7 1.7 0 1 0 0 2.8M11.6 6.6a1.7 1.7 0 1 0 0 2.8"/>', s),
     bookmark: (s = 16) => svg('<path d="M4 2.5h8v11L8 10.4 4 13.5z"/>', s),
+    chevronDown: (s = 14) => svg('<path d="m3.5 6 4.5 4.5L12.5 6"/>', s),
     chevron: (s = 14) => svg('<path d="m6 3.5 4.5 4.5L6 12.5"/>', s),
   };
 })();

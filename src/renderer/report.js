@@ -105,7 +105,7 @@
 
   function momentHtml(camId, t, who, text, extra) {
     const c = camOf(camId);
-    return `<button class="rp-go" data-act="go" title="Play from here">${c ? C().ctab(c, true) : ''}<b class="mono">${t == null ? 'Camera not in this case' : C().hms(Math.max(0, t))}</b><span>${esc(who)}</span></button>
+    return `<button class="rp-go" data-act="go" title="Play from here"><u>${t == null ? 'Camera not in this case' : C().tm(Math.max(0, t))}</u>${who ? `<b>${esc(who)}</b>` : ''}${c ? `<span>${esc(c.shortLabel)}</span>` : ''}</button>
       ${text ? `<div class="rp-quote">${text}</div>` : ''}${extra}`;
   }
 
@@ -123,7 +123,7 @@
           const l = x.line.ref;
           const why = x.quote === 'same' ? 'Same words as the quotation' : x.quote ? 'Close to the quotation' : x.topic ? `Topic: ${x.topic}` : `Shared words: ${x.shared.join(', ')}`;
           const text = M().markShared(l.text, x.terms).map(([w, hit]) => (hit ? `<u>${esc(w)}</u>` : esc(w))).join('') + thenHtml(nextText(l));
-          return `<div class="rp-m" data-sug="${i}">${momentHtml(l.camId, x.line.t, speakerOf(l), text, `<div class="rp-why"><span>${esc(why)}${x.level === 'possible' ? ' (weak)' : ''}</span><button class="btn small" data-act="use">Attach</button></div>`)}</div>`;
+          return `<div class="rp-m" data-sug="${i}">${momentHtml(l.camId, x.line.t, speakerOf(l), text, `<div class="rp-why"><span>${esc(why)}${x.level === 'possible' ? ' (weak)' : ''}</span><button class="btn ghost" data-act="use">Attach</button></div>`)}</div>`;
         }).join('');
       } else if (!ready) v += '<div class="hint">Looking for moments…</div>';
       else if (!mine.length) v += `<div class="hint">${TR().lines.length ? 'No matching words in the transcript. That does not mean the video lacks it.' : 'No transcript to search yet.'}</div>`;
@@ -135,7 +135,7 @@
     const m = markOf(rep, s);
     const cite = [s.page != null ? `p. ${s.page}` : '', s.ocr ? 'from a scan' : ''].filter(Boolean).join(', ');
     return `<article class="rp-s ${m.status || ''}" data-s="${s.id}">
-      <div class="rp-left"><div class="rp-cite"><b>${s.n != null ? s.n : 'Form'}</b><span>${cite}</span></div><div class="rp-text">${esc(s.text)}</div>
+      <div class="rp-n">${s.n != null ? s.n : ''}</div><div class="rp-left"><div class="rp-text">${esc(s.text)}</div>${cite || s.n == null ? `<div class="rp-cite">${[s.n == null ? 'Form box or heading' : '', cite].filter(Boolean).join(', ')}</div>` : ''}
         <div class="mini-seg rp-marks" role="group" aria-label="Your mark">${MARKS.map(([k, t, tip]) => `<button data-act="mark" data-v="${k}" class="${m.status === k ? 'on' : ''}" aria-pressed="${m.status === k}" title="${tip}">${t}</button>`).join('')}</div>
         <textarea class="rp-note" rows="1" placeholder="Note" aria-label="Note" spellcheck="true">${esc(m.note || '')}</textarea></div>
       <div class="rp-right">${rightHtml(rep, s)}</div></article>`;
@@ -197,20 +197,20 @@
   }
 
   function panel(p) {
-    if (!R.loaded) { p.innerHTML = '<div class="hint">Opening…</div>'; return; }
+    if (!R.loaded) { p.innerHTML = '<p class="hint" style="padding-top:14px">Opening…</p>'; return; }
     const rep = report();
-    if (!rep) { p.innerHTML = `<div class="tr-head"><div class="section-label">Report check</div></div>${addCard(true)}`; wireAdd(); return; }
+    if (!rep) { p.innerHTML = addCard(true); wireAdd(); return; }
     const entries = rep.statements.filter((s) => s.kind === 'entry').length;
     const dropped = rep.dropped || [];
-    p.innerHTML = `<div class="tr-head"><div class="section-label">Report check</div><div class="tr-tools"><button class="btn small ghost" id="rp-add">${R.adding ? 'Close' : 'Add report'}</button><button class="btn small" id="rp-export" title="Saves the statements listed below as a Word table">Export to Word</button></div></div>
+    p.innerHTML = `<div class="bar-row"><input class="search" id="rp-q" type="search" placeholder="Search the report and your notes" aria-label="Search the report and your notes" value="${esc(R.q)}" spellcheck="false"><button class="btn ghost" id="rp-add">${R.adding ? 'Close' : 'Add report'}</button><button class="btn ghost" id="rp-export" title="Saves the statements listed below as a Word table">Export to Word</button></div>
       ${R.adding ? addCard(false) : ''}
-      <div class="rp-pick">${R.data.reports.length > 1 ? `<select class="select" id="rp-sel" aria-label="Report">${R.data.reports.map((r) => `<option value="${r.id}" ${r.id === rep.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select>` : `<b title="${esc(rep.path || '')}">${esc(rep.name)}</b>`}
-        ${rep.path ? '<button class="linkbtn" id="rp-show">Show file</button>' : ''}<button class="linkbtn" id="rp-remove">Remove</button></div>
+      <div class="rp-title">${R.data.reports.length > 1 ? `<select class="select" id="rp-sel" aria-label="Report">${R.data.reports.map((r) => `<option value="${r.id}" ${r.id === rep.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select>` : `<h2 title="${esc(rep.path || '')}">${esc(rep.name)}</h2>`}
+        ${rep.path ? '<button class="btn ghost" id="rp-show">Show file</button>' : ''}<button class="btn ghost" id="rp-remove">Remove</button></div>
       ${R.confirmRemove ? `<div class="card"><p>Remove this report and its ${Object.keys(R.data.marks[rep.id] || {}).length} marked or noted statements? This can’t be undone. The report file itself is not touched.</p><div class="rp-btns"><button class="btn small primary" id="rp-rm-yes">Remove report</button><button class="btn small ghost" id="rp-rm-no">Keep it</button></div></div>` : ''}
       ${warnings(rep).map((w) => `<p class="rp-warn">${esc(w)}</p>`).join('')}
       ${TR().lines.length ? '' : '<p class="rp-warn">This case has no transcript yet, so no moments can be suggested. Make one in the Transcript tab. You can still mark statements and attach the current moment.</p>'}
-      <div class="tr-controls rp-controls"><input class="search" id="rp-q" type="search" placeholder="Search the report and your notes" value="${esc(R.q)}" spellcheck="false">
-        <div class="rp-filters" id="rp-filters">${FILTERS.map(([k, t]) => `<button class="chipbtn" data-f="${k}">${t} <em></em></button>`).join('')}</div></div>
+      <div class="rp-filters" id="rp-filters">${FILTERS.map(([k, t]) => `<button class="chipbtn" data-f="${k}">${t} <em></em></button>`).join('')}</div>
+      <div class="band rp-head"><span></span><span>The report says</span><span>The video shows</span></div>
       <div id="rp-list"></div>
       <div class="rp-foot">${entries ? `<label class="follow"><button class="toggle ${R.entries ? 'on' : ''}" id="rp-entries" aria-label="Show form boxes and headings"></button><span>Show form boxes and headings (${entries})</span></label>` : ''}
         ${dropped.length ? `<details><summary>Repeated headers and footers left out (${dropped.length})</summary>${dropped.map((d) => `<div>${esc(d.text)} <em>on ${d.count} page${d.count === 1 ? '' : 's'}</em></div>`).join('')}</details>` : ''}

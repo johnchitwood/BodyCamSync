@@ -65,9 +65,9 @@
     const p = l.person;
     if (!p) return `<span class="cc-who none" title="No speaker assigned">Unassigned</span>`;
     if (p.auto) {
-      return `<span class="cc-who auto" style="--sp:${p.color}" title="Detected automatically from the sound of the voice. Not an identification. Name it in the Transcript tab once you have confirmed who it is.">${esc(p.label)}<em>unconfirmed</em></span>`;
+      return `<span class="cc-who auto" title="Detected automatically from the sound of the voice. Not an identification. Name it in the Transcript tab once you have confirmed who it is.">${esc(p.label)}<em>(unconfirmed)</em></span>`;
     }
-    return `<span class="cc-who named" style="--sp:${p.color}" title="Assigned by a reviewer in the Transcript tab">${esc(p.name || p.label)}</span>`;
+    return `<span class="cc-who" title="Assigned by a reviewer in the Transcript tab">${esc(p.name || p.label)}</span>`;
   }
 
   function textHtml(l) {

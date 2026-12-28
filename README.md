@@ -28,7 +28,7 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
   temporary file on this computer while its audio is prepared, and its SHA-256 fingerprint is taken from that same
   read. The audio and the local copy are made from the temporary file, which is deleted when the copy is done (or
   within a minute if no copy is made). `BCS_NO_STAGING=1` turns this off.
-- **Fingerprints**: Case setup → Files: SHA-256 of every original, stored with size and modified time.
+- **Fingerprints**: Advanced → Files: SHA-256 of every original, stored with size and modified time.
 
 ## Transcript, speakers, and editing
 
@@ -56,12 +56,12 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
   these pairs with the evidence (lines heard together), flags voices that look like a mix of people, and applies a
   match only when you confirm it. Nothing is merged automatically; matches undo as one step.
 - ⌘-click / Shift-click lines to select several, then reassign or delete them together.
-- Live captions (Case setup → Playback, the CC button, or C): the line being spoken is shown over the picture with who said it,
+- Live captions (Advanced → Playback, the CC button, or C): the line being spoken is shown over the picture with who said it,
   for the audible camera or every camera. Captions are an on-screen layer only; nothing is burned into a video or written
   to any file. They follow the transcript as edited, each camera shows only what its own microphone heard, and timing is
   per transcript line (about a second). A name appears only after a reviewer assigns the voice to a person; machine-grouped
   voices show as "Speaker N" marked UNCONFIRMED.
-- Languages: each microphone can be transcribed in its own language (Transcript tab → Language), or detected automatically
+- Languages: each microphone can be transcribed in its own language (Transcript tab → Options → Language), or detected automatically
   (one language per recording). Each language keeps its own transcript and corrections. The model writes down the language
   spoken; it does not translate, and it has no Hmong, Karen or Oromo.
 - Word export: the whole transcript, or selected lines with `page:line` cites. Deleted lines have no line number, so showing
@@ -116,7 +116,7 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
   so both ends are precise and can add a caption strip below the picture; "Unaltered copy" copies the data without re-encoding
   and starts at the keyframe before the chosen point. A record beside each one lists the source, times, method and
   fingerprints. Clips can't be saved over an original or into the case's video folder.
-- **Re-check** (Case setup → Files) reads every original again and compares it with the first fingerprint recorded. The first one is never
+- **Re-check** (Advanced → Files) reads every original again and compares it with the first fingerprint recorded. The first one is never
   replaced, so a changed file is reported every time. The result can be saved as a Word report.
 - **Search all cases** (front screen, or File menu) covers transcripts as corrected, speaker names, officers, file names and bookmarks.
 - All of this is stored per case in `casework.json`, beside `review.json`.
@@ -128,7 +128,7 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
 - File → "Back Up This Case's Work…" saves transcripts, corrections, names and sync adjustments (no video) in one file;
   "Restore Work from a Backup…" loads it into the open case. Dated copies of the corrections are also kept in the case's
   `backups` folder, and a damaged `review.json` falls back to the newest good copy.
-- Anything in the folder that could not be opened is listed under Case setup → Files, with any sound track the app can't read, and counted in the title bar.
+- Anything in the folder that could not be opened is listed under Advanced → Files, with any sound track the app can't read, and counted in the title bar.
 - Transcript lines that look like noise (stock phrases, one line repeated) are shown marked "Check audio", not removed.
 - `npm test` checks all of this.
 
@@ -154,15 +154,16 @@ working. Help → "Keyboard Shortcuts" shows this list in the app.
 
 ## Panels
 
-The tabs beside the video are Transcript, Report, Notes, Find and Analysis. "Case setup" holds Cameras, Sync, Playback and
-Files. Rules every panel follows:
+The tabs beside the video are Transcript, Report, Notes and Find. Everything else is in the Advanced menu at the right of the
+tabs: Gaps, Moments, Timer and Listening under Analysis, and Cameras, Sync, Playback and Files under Case setup.
+Rules every panel follows:
 
 - Panels are redrawn whole, so anything being typed is kept outside the page. A bookmark's words are saved as they are typed.
   A transcript correction waits, unsaved, in its line until Save or Cancel, including while another tab or case is open. It
   is not kept if the app is closed.
 - Removing a person, a match suggestion, a bookmark or the time of day happens at once and can be undone. Removing a person
   and "Not the same" are also in Edit history.
-- Notices stack; one never replaces another with different words. Whatever they report is also listed in Case setup → Files.
+- Notices stack; one never replaces another with different words. Whatever they report is also listed in Advanced → Files.
 - One case is opened at a time, and one transcribed; another waits its turn. Progress carries the case it belongs to and is ignored by any other.
 - Opening can be cancelled. New sound files are made aside and swapped in only when whole (`scripts/test-opening.js`).
 - "All cases" leaves the open case and returns to the start screen.
@@ -174,15 +175,15 @@ Files. Rules every panel follows:
     src/renderer  UI: engine (playback), timeline, app (views/panels)
     scripts       make-icon.js
 
-## Analysis tab
+## Analysis (Advanced menu)
 
 What you enter here (timed events, confirmed or dismissed moments) is kept in `findings.json` for the case. The file is
-created only when you enter something. "Save notes…" writes everything on the tab to a text file.
+created only when you enter something. "Save notes…" writes the timer events, confirmed moments and gaps to a text file.
 
 - **Gaps** (`src/shared/gaps.js`, `soundCheck` in `src/main/findings.js`): cameras that start late, stop early or were stopped
   and restarted (5 s or more), and sound tracks that go silent for 2 s or more. "No sound" means the samples are
   essentially zero; "Almost no sound" means nearly zero on a track that is normally much louder. Each entry says which
-  other cameras were recording, and with sound. Silence is hatched red on the timeline. The app cannot tell why a track is silent.
+  other cameras were recording, and with sound. On the timeline the sound wave gives way to a dotted line. The app cannot tell why a track is silent.
 - **Moments** (`src/shared/keymoments.js`): phrase rules run over the transcript, including your corrections, for Miranda
   warnings, invoking a right, consent requests, arrest and free-to-leave talk, commands, and sobriety or breath tests. English only. These
   are suggestions to confirm or dismiss; a phrase the transcript missed will not appear.
@@ -196,7 +197,17 @@ created only when you enter something. "Save notes…" writes everything on the 
 
 ## Design
 
-Two-tone: a navy "room" around the video and timeline, bond-paper panels for transcript and side tabs. Red (`#B5443A`) is the only accent. Type is Public Sans (interface, tabular numerals) and Source Serif 4 (headlines, transcript), bundled in `src/renderer/fonts/`. Cameras carry lettered exhibit tabs (A, B, C…). The transcript is set like pleading paper: running line numbers, a double red margin rule, "Page N" every 25 lines, and exports cite `page:line`.
+Black and white, light gray around the pictures. Black means "now" or "chosen": the clock, the line being spoken, the selected
+item. Yellow (`#ffd21f`) is used only for moments the reviewer marked and the button that marks them; the same number appears in
+Notes, in the transcript and on the timeline. Timer events have outlined numbers so the two are never confused. The clock shows the
+time of day once it is set for a case, and elapsed time until then.
+
+Type is Archivo, bundled in `src/renderer/fonts/` (the app never loads anything from the internet). No text is smaller than 14 px
+except captions in small pictures. Corners are square, and rows are divided by thin rules rather than boxed.
+
+On screen a camera goes by its name. In saved documents it also has a letter (A, B, C…); Advanced → Cameras shows which is which.
+Transcript pages are marked in the list, each line's page and line number shows when you point at its time, and exports cite
+`page:line`.
 
 ## Windows
 

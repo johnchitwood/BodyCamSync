@@ -51,7 +51,7 @@ const script = `(async () => {
     const v = await b.invoke('vision:status'); R.find = { failed: seen.failed, gpu: v.gpu, gpuError: v.gpuError }; await step('looked through');
     await until('local copies', () => S.cams.every((c) => c.usingProxy), 120); R.localCopies = true;
     S.engine.seek(20); await w(1500);
-    for (const t of ['transcript', 'analysis', 'find', 'files']) { window.BCS.app.selectTab(t); await w(1200); await shot(t); }
+    for (const t of ['transcript', 'gaps', 'find', 'files']) { window.BCS.app.selectTab(t); await w(1200); await shot(t); }
     await step('finished');
   } catch (e) { R.errors.push(String(e.stack || e)); await shot('failed'); await save(); }
   await b.invoke('debug:quit');

@@ -35,10 +35,10 @@
   const clockText = (T) => (N.clock ? fmtWall(wall(T)) : '');
   const isoDate = (ms) => new Date(ms).toISOString().slice(0, 10);
   const isoTime = (ms) => new Date(ms).toISOString().slice(11, 19);
-  function clockBasis() {
+  function clockBasis(screen) {
     if (!N.clock) return '';
     const c = cam(N.clock.camId);
-    return `Time of day was set by the reviewer from ${SOURCES[N.clock.source] || SOURCES.other}: ${fmtDate(N.clock.epoch)} ${fmtWall(N.clock.epoch)} at ${C().hms(N.clock.local || 0)} of ${c ? `Camera ${c.letter} (${c.file.name})` : 'a camera'}. Other times are counted from there.`;
+    return `Time of day was set by the reviewer from ${SOURCES[N.clock.source] || SOURCES.other}: ${fmtDate(N.clock.epoch)} ${fmtWall(N.clock.epoch)} at ${(screen ? C().tm : C().hms)(N.clock.local || 0)} of ${c ? (screen ? `${c.shortLabel} (${c.file.name})` : `Camera ${c.letter} (${c.file.name})`) : 'a camera'}. Other times are counted from there.`;
   }
 
   // ---------- loading and saving ----------
@@ -63,35 +63,37 @@
     const id = S().project.id, mine = N; // this case, even if another one is opened meanwhile
     const run = () => {
       typing = null;
-      if (mine === N) { marks(); if (S().tab === 'notes' && !N.editing) C().renderPanel(); } // not while typing in the panel itself
+      if (mine === N) { marks(); if (S().tab === 'transcript') window.BCS.transcript.fillList(); if (S().tab === 'notes' && !N.editing) C().renderPanel(); } // not while typing in the panel itself
       return bcs.invoke('casework:set', id, 'bookmarks', mine.bookmarks).catch(() => false).then((ok) => { if (!ok) C().toast('Your last note could not be saved on this computer. Check that the disk is not full.', 9000); });
     };
     typing = { run, timer: setTimeout(run, 350) };
   }
   const flush = async () => { if (typing) { clearTimeout(typing.timer); await typing.run(); } };
+  // Marked moments in time order, with the number each one carries on the timeline, in the transcript and in Notes
+  const numbered = () => sorted().map((b, i) => ({ id: b.id, t: at(b), title: b.title, n: i + 1 }));
   function marks() {
     const tl = S().timeline;
-    if (tl) { tl.setNotes(N.bookmarks.map((b) => ({ t: at(b), title: b.title }))); tl.setRange(N.in, N.out); tl.setClock(N.clock ? clockText : null); }
+    if (tl) { tl.setNotes(numbered()); tl.setRange(N.in, N.out); tl.setClock(N.clock ? clockText : null); }
   }
   function changed() {
     marks();
     C().refreshTime();
     if (S().tab === 'notes') C().renderPanel();
-    if (S().tab === 'transcript') window.BCS.transcript.fillLangs();
+    if (S().tab === 'transcript') { window.BCS.transcript.fillLangs(); window.BCS.transcript.fillList(); }
   }
 
   // ---------- bookmarks ----------
   function addBookmark(title, note) {
     if (!N.ready) return null;
     const T = S().engine.T; const c = camAt(T);
-    const b = { id: 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), camId: c ? c.id : null, local: c ? T - c.start : null, t: T, title: String(title || '').trim() || 'Bookmark', note: String(note || '').trim(), at: Date.now() };
+    const b = { id: 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), camId: c ? c.id : null, local: c ? T - c.start : null, t: T, title: String(title || '').trim() || 'Marked moment', note: String(note || '').trim(), at: Date.now() };
     N.bookmarks.push(b);
     save('bookmarks'); changed();
     return b;
   }
-  // Fields that write straight into a bookmark. An empty title is kept as "Bookmark".
+  // Fields that write straight into a bookmark. An empty title is kept as "Marked moment".
   function bindFields(b, title, note, close) {
-    title.oninput = () => { b.title = title.value.trim() || 'Bookmark'; saveTyping(); };
+    title.oninput = () => { b.title = title.value.trim() || 'Marked moment'; saveTyping(); };
     note.oninput = () => { b.note = note.value.trim(); saveTyping(); };
     const key = (e) => { if (e.key === 'Escape' || (e.key === 'Enter' && e.target === title)) { e.preventDefault(); close(); } e.stopPropagation(); }; // typing must not drive playback
     title.onkeydown = key; note.onkeydown = key;
@@ -103,10 +105,10 @@
     const b = addBookmark(); if (!b) return;
     const box = $('#mark-box'), c = cam(b.camId);
     markId = b.id;
-    box.innerHTML = `<div class="mark-top"><b>Bookmark saved</b><span class="mono">${C().hms(at(b))}${N.clock ? ` · ${clockText(at(b))}` : ''}</span>${c ? C().ctab(c, true) : ''}</div>
+    box.innerHTML = `<div class="mark-top"><span class="no">${sorted().indexOf(b) + 1}</span><b>Moment marked</b><span>${N.clock ? clockText(at(b)) : C().tm(at(b))}${c ? `, ${esc(c.shortLabel)}` : ''}</span></div>
       <input id="mark-title" list="mark-list" placeholder="What happens here?" spellcheck="true" aria-label="Title"><datalist id="mark-list">${SUGGEST.map((s) => `<option value="${s}">`).join('')}</datalist>
       <textarea id="mark-note" rows="2" placeholder="Notes (optional)" spellcheck="true" aria-label="Notes"></textarea>
-      <div class="row"><span class="hint">Saved as you type. Esc closes.</span><span><button class="btn small ghost" id="mark-del">Remove</button> <button class="btn small primary" id="mark-done">Done</button></span></div>`;
+      <div class="row"><span class="hint">Saved as you type. Esc closes.</span><span class="acts"><button class="btn ghost" id="mark-del">Remove</button><button class="btn small primary" id="mark-done">Done</button></span></div>`;
     box.hidden = false;
     bindFields(b, $('#mark-title'), $('#mark-note'), closeMark);
     $('#mark-done').onclick = closeMark;
@@ -124,7 +126,7 @@
     if (N.editing === id) N.editing = null;
     const [b] = N.bookmarks.splice(i, 1); const pid = S().project.id;
     save('bookmarks'); changed();
-    C().toast('Bookmark removed', 7000, { label: 'Undo', fn: () => { if (!S().project || S().project.id !== pid) return; N.bookmarks.push(b); save('bookmarks'); changed(); } });
+    C().toast('Mark removed', 7000, { label: 'Undo', fn: () => { if (!S().project || S().project.id !== pid) return; N.bookmarks.push(b); save('bookmarks'); changed(); } });
   }
   function jump(b) {
     S().engine.seek(at(b), { precise: true });
@@ -204,10 +206,10 @@
     const cv = drawStrip.cv || (drawStrip.cv = document.createElement('canvas'));
     cv.width = W; cv.height = H;
     const g = cv.getContext('2d'), fs = Math.round(H * 0.32), pad = Math.round(H * 0.24);
-    g.fillStyle = '#10161e'; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#000000'; g.fillRect(0, 0, W, H);
     g.textBaseline = 'middle';
     const row = (y, left, right, weight) => {
-      g.font = `${weight} ${fs}px "Public Sans", system-ui, sans-serif`;
+      g.font = `${weight} ${fs}px "Archivo", system-ui, sans-serif`;
       g.fillStyle = '#ffffff'; g.textAlign = 'right';
       if (right) g.fillText(right, W - pad, y);
       const room = W - pad * 2 - (right ? g.measureText(right).width + pad : 0);
@@ -285,54 +287,52 @@
   bcs.on('exhibit:progress', (m) => { if (!N.busy) return; N.busy.pct = m.pct; const b = $('#cl-bar'); if (b) { b.style.width = Math.round(m.pct * 100) + '%'; $('#cl-pct').textContent = Math.round(m.pct * 100) + '%'; } });
 
   // ---------- the panel ----------
-  const tog = (k, text, on) => `<div class="row"><span>${text}</span><button class="toggle ${on ? 'on' : ''}" data-opt="${k}" aria-label="${text}"></button></div>`;
+  const tog = (k, text, on) => `<div class="set-row"><span>${text}</span><button class="toggle ${on ? 'on' : ''}" data-opt="${k}" aria-label="${text}" aria-pressed="${!!on}"></button></div>`;
   function clockHtml() {
     const T = S().engine.T;
     if (N.clockOpen) {
       const c = camAt(T), sug = !N.clock && N.draft.csrc === 'filename';
       return `<div class="card"><p>Stop on a moment when you know the time, then enter it. The clock printed in the picture is usually best.</p>
         <div class="nt-form"><label>Date<input type="date" id="ck-date" data-d="cdate" value="${esc(N.draft.cdate)}"></label><label>Time<input type="time" step="1" id="ck-time" data-d="ctime" value="${esc(N.draft.ctime)}"></label></div>
-        <label class="nt-lab">Where the time comes from<select id="ck-src" data-d="csrc">${[['picture', 'Clock shown in the picture'], ['cad', 'CAD or dispatch record'], ['filename', 'File name'], ['other', 'Other']].map(([v, t]) => `<option value="${v}" ${N.draft.csrc === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        <label class="nt-lab">Where the time comes from<select class="select" id="ck-src" data-d="csrc">${[['picture', 'Clock shown in the picture'], ['cad', 'CAD or dispatch record'], ['filename', 'File name'], ['other', 'Other']].map(([v, t]) => `<option value="${v}" ${N.draft.csrc === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
         ${sug ? '<p class="hint">Filled in from the file name, which is only good to the minute. Check it against the picture.</p>' : ''}
-        <div class="row"><span class="hint">Applies at <span id="ck-now">${C().hms(T)}</span>${c ? ` on Camera ${c.letter}` : ''}</span><span><button class="btn small ghost" id="ck-cancel">Cancel</button> <button class="btn small primary" id="ck-save">Confirm time</button></span></div></div>`;
+        <div class="row"><span class="hint">Applies at <span id="ck-now">${C().tm(T)}</span>${c ? ` on ${esc(c.shortLabel)}` : ''}</span><span class="acts"><button class="btn ghost" id="ck-cancel">Cancel</button><button class="btn small primary" id="ck-save">Confirm time</button></span></div></div>`;
     }
-    if (!N.clock) return `<div class="card"><p>Show the actual clock time beside elapsed time, so you can compare the video with CAD and reports.</p><button class="btn small" id="ck-open">Set the time of day…</button></div>`;
-    return `<div class="card"><p class="hint">${esc(clockBasis())} Each camera’s own printed clock may differ.</p>
+    if (!N.clock) return `<div class="card"><p>Put the actual time of day on the large clock, so you can compare the video with CAD and reports.</p><button class="btn small" id="ck-open">Set the time of day…</button></div>`;
+    return `<div class="card"><p class="hint">${esc(clockBasis(true))} Each camera’s own printed clock may differ.</p>
       <div class="nt-go"><input id="ck-go" data-d="go" placeholder="Go to a time, e.g. 10:14:05 PM" value="${esc(N.draft.go || '')}" spellcheck="false"><button class="btn small" id="ck-gobtn">Go</button></div>
-      <div class="row" style="margin-top:8px"><button class="btn small ghost" id="ck-open">Change…</button><button class="btn small ghost" id="ck-clear">Remove</button></div></div>`;
+      <div class="acts" style="margin-top:8px"><button class="btn ghost" id="ck-open">Change…</button><button class="btn ghost" id="ck-clear">Remove</button></div></div>`;
   }
-  function bookmarkHtml(b) {
-    const c = cam(b.camId), T = at(b);
-    if (N.editing === b.id) return `<div class="bk editing" data-id="${b.id}"><input id="bk-edit-title" value="${esc(b.title)}" list="bk-list" spellcheck="true" aria-label="Title"><textarea id="bk-edit-note" rows="3" placeholder="Notes (optional)">${esc(b.note)}</textarea><div class="row"><span></span><span><button class="btn small ghost" data-a="cancel" title="Put back the title and notes as they were">Cancel</button> <button class="btn small primary" data-a="save">Done</button></span></div></div>`;
-    return `<div class="bk" data-id="${b.id}"><button class="bk-main" data-a="jump" title="Jump here"><span class="bk-time mono">${C().hms(T)}${N.clock ? ` <em>${clockText(T)}</em>` : ''}</span>${c ? C().ctab(c, true) : ''}<b>${esc(b.title)}</b>${b.note ? `<span class="bk-note">${esc(b.note)}</span>` : ''}${!c && b.camId ? '<span class="hint">Its camera is no longer in this case.</span>' : ''}</button><span class="bk-tools"><button data-a="edit" title="Edit">✎</button><button data-a="clip" title="Start a clip here">Clip</button><button data-a="del" title="Remove">×</button></span></div>`;
+  function bookmarkHtml(b, i) {
+    const c = cam(b.camId), T = at(b), n = i + 1;
+    if (N.editing === b.id) return `<div class="bk editing" data-id="${b.id}"><span><span class="no">${n}</span></span><div><input id="bk-edit-title" value="${esc(b.title)}" list="bk-list" spellcheck="true" aria-label="Title"><textarea id="bk-edit-note" rows="3" placeholder="Notes (optional)">${esc(b.note)}</textarea><div class="row"><span></span><span class="acts"><button class="btn ghost" data-a="cancel" title="Put back the title and notes as they were">Cancel</button><button class="btn small primary" data-a="save">Done</button></span></div></div></div>`;
+    return `<div class="bk" data-id="${b.id}"><span><span class="no">${n}</span></span><button class="bk-main" data-a="jump" title="Jump here${c ? `, on ${esc(c.shortLabel)}` : ''}"><b>${esc(b.title)}</b>${b.note ? `<span class="bk-note">${esc(b.note)}</span>` : ''}${!c && b.camId ? '<span class="hint">Its camera is no longer in this case.</span>' : ''}</button><div class="bk-right"><b>${C().tm(T)}</b>${N.clock ? `<em>${clockText(T)}</em>` : ''}<div class="bk-tools"><button data-a="edit">Edit</button><button data-a="clip" title="Start a clip here">Clip</button><button data-a="del">Remove</button></div></div></div>`;
   }
   function clipHtml() {
-    const o = N.opt, c = activeCam(), r = clipRange(), copy = o.mode === 'copy', hms = C().hms;
+    const o = N.opt, c = activeCam(), r = clipRange(), copy = o.mode === 'copy', tm = C().tm;
     if (N.busy) return `<div class="card"><h4>Saving the clip…</h4><div class="progress"><div id="cl-bar" style="width:${Math.round(N.busy.pct * 100)}%"></div></div><div class="row" style="margin-top:10px"><span class="hint" id="cl-pct">${Math.round(N.busy.pct * 100)}%</span><button class="btn small" id="cl-stop">Stop</button></div></div>`;
-    return `<div class="card"><p>Made from the original file of the camera you are hearing${c ? `: <b>Camera ${c.letter}, ${esc(c.shortLabel)}</b>` : ''}.</p>
-      <div class="row"><span>Start <span class="mono">${N.in == null ? 'not set' : hms(N.in + 1e-6, true)}</span></span><button class="btn small" id="cl-in" title="I">Start here</button></div>
-      <div class="row"><span>End <span class="mono">${N.out == null ? 'not set' : hms(N.out + 1e-6, true)}</span></span><button class="btn small" id="cl-out" title="O">End here</button></div>
-      <div class="row"><span>Method</span><span class="mini-seg"><button data-mode="exact" class="${copy ? '' : 'on'}">Exact start and end</button><button data-mode="copy" class="${copy ? 'on' : ''}">Unaltered copy</button></span></div>
-      <p class="hint" style="margin-top:6px">${copy ? 'Copies the camera’s own picture and sound data without re-encoding. It may begin up to a few seconds early, and it can’t carry a caption strip.' : 'Re-encodes at high quality so it starts and ends exactly where you choose.'}</p>
+    return `<div class="card"><p>Made from the original file of the camera you are hearing${c ? `: <b>${esc(c.shortLabel)}</b>` : ''}.</p>
+      <div class="clip-ends"><span>Start <b>${N.in == null ? 'not set' : tm(N.in + 1e-6, true)}</b><button class="btn ghost" id="cl-in" title="I">Start here</button></span><span>End <b>${N.out == null ? 'not set' : tm(N.out + 1e-6, true)}</b><button class="btn ghost" id="cl-out" title="O">End here</button></span></div>
+      <div class="set-row"><span>Method</span><span class="mini-seg"><button data-mode="exact" class="${copy ? '' : 'on'}">Exact start and end</button><button data-mode="copy" class="${copy ? 'on' : ''}">Unaltered copy</button></span></div>
+      <p class="hint" style="padding-bottom:10px">${copy ? 'Copies the camera’s own picture and sound data without re-encoding. It may begin up to a few seconds early, and it can’t carry a caption strip.' : 'Re-encodes at high quality so it starts and ends exactly where you choose.'}</p>
       ${tog('sound', 'Include sound', o.sound)}
       ${tog('strip', copy ? 'Caption strip (stills only)' : 'Caption strip below the picture', o.strip)}
       ${N.clock && o.strip ? tog('clock', 'Time of day in the strip', o.clock) : ''}
       ${tog('record', 'Save a record of the source beside it', o.record)}
       <label class="nt-lab">Exhibit label (optional)<input id="cl-label" data-d="exlabel" value="${esc(N.draft.exlabel || '')}" placeholder="Exhibit 4" spellcheck="false"></label>
-      ${r && r.none ? '<p class="hint nt-warn">This camera has no footage in that range.</p>' : r && r.cut ? `<p class="hint nt-warn">This camera covers only part of that range, so the clip will run ${hms(r.to - r.from)}.</p>` : ''}
-      <div class="row" style="margin-top:10px"><button class="btn small" id="cl-still">Save this frame…</button><button class="btn small primary" id="cl-save" ${r && !r.none ? '' : 'disabled'}>Save clip${r && !r.none ? ` (${hms(r.to - r.from)})` : ''}…</button></div></div>`;
+      ${r && r.none ? '<p class="hint nt-warn">This camera has no footage in that range.</p>' : r && r.cut ? `<p class="hint nt-warn">This camera covers only part of that range, so the clip will run ${tm(r.to - r.from)}.</p>` : ''}
+      <div class="row" style="margin-top:10px"><button class="btn small" id="cl-still">Save this frame…</button><button class="btn small primary" id="cl-save" ${r && !r.none ? '' : 'disabled'}>Save clip${r && !r.none ? ` (${tm(r.to - r.from)})` : ''}…</button></div></div>`;
   }
 
   function panel(p) {
     const was = document.activeElement && p.contains(document.activeElement) ? { id: document.activeElement.id, s: document.activeElement.selectionStart, v: document.activeElement.value } : null;
     const list = sorted();
-    p.innerHTML = `<div class="section-label group-title">Bookmarks</div>
-      <div class="nt-add"><input id="bk-title" data-d="btitle" list="bk-list" placeholder="What happens here?" value="${esc(N.draft.btitle || '')}" spellcheck="true"><button class="btn small primary" id="bk-add">Add</button></div>
+    p.innerHTML = `<div class="bar-row"><input id="bk-title" data-d="btitle" list="bk-list" placeholder="What happens here?" aria-label="What happens here?" style="border-bottom-color:transparent" value="${esc(N.draft.btitle || '')}" spellcheck="true"><button class="btn ghost" id="bk-add" title="Marks the moment on screen">Mark</button>${list.length ? '<button class="btn ghost" id="bk-export" title="Saves every marked moment as a Word table">Notes to Word</button>' : ''}</div>
       <datalist id="bk-list">${SUGGEST.map((s) => `<option value="${s}">`).join('')}</datalist>
-      <div class="bk-items">${list.map(bookmarkHtml).join('') || '<div class="hint">Press M at any moment to mark it.</div>'}</div>
-      ${list.length ? '<div class="row" style="margin-top:10px"><span class="hint">Kept out of every clip and still.</span><button class="btn small ghost" id="bk-export">Notes to Word…</button></div>' : ''}
-      <div class="section-label group-title">Time of day</div>${clockHtml()}
-      <div class="section-label group-title">Clips and stills</div>${clipHtml()}`;
+      <div class="bk-items">${list.map(bookmarkHtml).join('') || '<p style="padding:8px 0 14px">Press M at any moment to mark it. Each one gets a yellow number here, on the timeline and in the transcript.</p>'}</div>
+      ${list.length ? '<p class="hint" style="padding:10px 0 14px">Your notes are kept out of every clip and still.</p>' : ''}
+      <div class="rule"></div><div class="section-label group-title">Time of day</div>${clockHtml()}
+      <div class="rule"></div><div class="section-label group-title">Clips and stills</div>${clipHtml()}`;
     const on = (s, fn) => { const e = $(s, p); if (e) e.onclick = fn; };
     $$('[data-d]', p).forEach((e) => { e.oninput = () => { N.draft[e.dataset.d] = e.value; }; });
     const add = () => { const v = (N.draft.btitle || '').trim(); N.draft.btitle = ''; addBookmark(v); };
@@ -353,11 +353,20 @@
     on('#cl-in', setIn); on('#cl-out', setOut); on('#cl-save', saveClip); on('#cl-still', saveStill); on('#cl-stop', () => bcs.invoke('exhibit:cancel'));
     $$('[data-mode]', p).forEach((b) => { b.onclick = () => { N.opt.mode = b.dataset.mode; C().renderPanel(); }; });
     $$('[data-opt]', p).forEach((b) => { b.onclick = () => { N.opt[b.dataset.opt] = !N.opt[b.dataset.opt]; C().renderPanel(); }; });
+    nowRow();
     // a redraw must not interrupt typing
     if (was && was.id) { const e = document.getElementById(was.id); if (e) { if (/^bk-edit/.test(was.id)) e.value = was.v; e.focus(); try { e.setSelectionRange(was.s, was.s); } catch (_) { /* date and time fields have no caret */ } } }
   }
-  const onTime = () => { const e = $('#ck-now'); if (e) e.textContent = C().hms(S().engine.T); };
+  const onTime = () => { const e = $('#ck-now'); if (e) e.textContent = C().tm(S().engine.T); nowRow(); };
+  // Whichever moment was marked last before the one on screen is the black row; the button says what it will mark.
+  function nowRow() {
+    const box = $('.bk-items'); if (!box || S().tab !== 'notes') return;
+    const T = S().engine.T, b = $('#bk-add'), say = 'Mark ' + (N.clock ? clockText(T) : C().tm(T));
+    if (b && b.textContent !== say) b.textContent = say;
+    const past = numbered().filter((x) => x.t <= T + 0.15), id = past.length ? past[past.length - 1].id : '';
+    $$('.bk', box).forEach((el) => el.classList.toggle('now', el.dataset.id === id && !el.classList.contains('editing')));
+  }
   function key(k) { if (k === 'm') quickBookmark(); else if (k === 'i') setIn(); else if (k === 'o') setOut(); }
 
-  window.BCS.notes = { load, reset, flush, panel, key, onTime, clockText, wall, fmtWall, clockBasis, camerasBlock, saveDoc, setLangs: (l) => { N.langs = l; return save('langs'); }, get N() { return N; }, saveClip, saveStill, gotoTod, parseTod, quickBookmark, exportNotes };
+  window.BCS.notes = { load, reset, flush, panel, key, onTime, clockText, wall, fmtWall, clockBasis, camerasBlock, saveDoc, setLangs: (l) => { N.langs = l; return save('langs'); }, get N() { return N; }, saveClip, saveStill, gotoTod, parseTod, quickBookmark, exportNotes, numbered, jumpTo: (id) => { const b = N.bookmarks.find((x) => x.id === id); if (b) jump(b); } };
 })();
