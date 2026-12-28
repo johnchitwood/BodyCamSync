@@ -33,6 +33,12 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
 ## Transcript, speakers, and editing
 
 - Transcripts: local whisper.cpp (`resources/mac/whisper-cli` on Mac, `resources/win/whisper-cli-gpu.exe` / `whisper-cli.exe` on Windows) with `ggml-large-v3-turbo-q5_0` + silero VAD. Runs on the graphics card (Metal on Mac, Vulkan on Windows) and falls back to the processor if the card can't be used. The progress line shows which one is in use.
+- After an import, transcripts and speaker identification start by themselves if their models have been downloaded
+  ("Start automatically after import" in the Transcript tab turns this off for every case). They run side by side when
+  transcription uses the graphics card, and one after the other when it uses the processor. Several recordings are
+  identified at once, as many as the processor and memory allow (`plan` in `src/main/speakers.js`). Work for one case
+  goes on while another is open, and one case is done at a time (`src/main/caseQueue.js`). Closing the app stops it; it
+  goes on when the case is next opened, unless it was stopped with the Stop button.
 - Overrides (environment variables): `BCS_NO_GPU=1` transcribes on the processor only; `BCS_NO_HWACCEL=1` decodes video in software when making local copies.
 - Progress (`src/renderer/progress.js`): every long job shows percent complete, elapsed time and an estimate of the time
   left, from the speed measured so far. Opening a folder also remembers how fast each step ran on this computer, to
@@ -157,7 +163,7 @@ Files. Rules every panel follows:
 - Removing a person, a match suggestion, a bookmark or the time of day happens at once and can be undone. Removing a person
   and "Not the same" are also in Edit history.
 - Notices stack; one never replaces another with different words. Whatever they report is also listed in Case setup → Files.
-- One case is opened, and one transcribed, at a time. Progress carries the case it belongs to and is ignored by any other.
+- One case is opened at a time, and one transcribed; another waits its turn. Progress carries the case it belongs to and is ignored by any other.
 - Opening can be cancelled. New sound files are made aside and swapped in only when whole (`scripts/test-opening.js`).
 - "All cases" leaves the open case and returns to the start screen.
 

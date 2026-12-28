@@ -511,7 +511,7 @@
     RP().reset();
     RP().load().then(() => { if (S.tab === 'report') renderPanel(); });
     VZ().reset();
-    TX().load().then(() => { if (S.project !== project) return; VZ().load(); if (['transcript', 'report', 'playback'].includes(S.tab)) renderPanel(); CC().refresh(); updateTransport(); });
+    TX().load().then(() => { if (S.project !== project) return; TX().autoStart(); VZ().load(); if (['transcript', 'report', 'playback'].includes(S.tab)) renderPanel(); CC().refresh(); updateTransport(); });
     if (!S._trWired) { S._trWired = true; S.engine.on('time', throttle(() => TX().markNow(false), 250)); }
     // Make local copies in the background (they make seeking instant), and measure seek speed meanwhile.
     if (S.autoProxies) setTimeout(() => { if (S.project === project) maybeAutoProxies(); }, 2500);

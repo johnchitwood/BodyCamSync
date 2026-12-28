@@ -406,6 +406,9 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
     earlierHashes: now.earlierHashes || [],
     earlierFolders: now.earlierFolders || [],
     notFrom: [...new Set([...(now.notFrom || []), ...notFrom])],
+    // New sound: transcripts and speakers are made without being asked for. Each is cleared once it has run or was
+    // stopped, so work cut short by closing the app goes on next time.
+    autoSpeech: todo.length ? { transcript: true, speakers: true } : now.autoSpeech || {},
   };
   // Fingerprints taken while copying (the same bytes the Files tab would read), so those files needn't be read again.
   // If a file has changed since it was first fingerprinted, that first fingerprint goes on the permanent list.

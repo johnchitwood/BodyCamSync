@@ -18,7 +18,8 @@
   const TR = {
     status: null, spkStatus: null, data: { tracks: [] }, spk: {}, review: emptyReview(), stale: new Set(),
     lines: [], vis: [], q: '', hideRepeats: true, off: new Set(), follow: true, showDeleted: false, showFlagged: true, flagged: 0, leftOut: 0, peopleOpen: false,
-    running: false, progress: {}, overall: 0, model: null, error: '',
+    running: false, queued: false, progress: {}, overall: 0, model: null, error: '',
+    asked: false, spkStopped: false, // the user pressed the button for this case; the user stopped speaker identification
     spkRun: { running: false, overall: 0, progress: {} }, spkModel: null, spkError: '',
     editing: null, draft: null, _now: -1, lastScroll: 0, matchCount: 0, sel: new Set(), lastSelIdx: null, _batch: null,
   };
@@ -97,7 +98,8 @@
     if (TR.caseId && dirty()) unfinished.set(TR.caseId, TR.draft); // a correction not yet saved waits for the case to be opened again
     TR.caseId = S.project ? S.project.id : null;
     TR.off.clear(); TR.q = ''; TR.progress = {}; TR.running = false; TR.error = ''; endEdit(); TR._now = -1;
-    P.stop('transcript'); P.stop('speakers'); TR.data = { tracks: [] }; TR.lines = []; TR.allLines = []; TR.vis = [];
+    TR.queued = false; TR.asked = false; TR.spkStopped = false; TR._afterSpkModel = null; P.stop('transcript'); P.stop('speakers');
+    TR.data = { tracks: [] }; TR.lines = []; TR.allLines = []; TR.vis = [];
     TR.spkRun = { running: false, overall: 0, progress: {} }; TR.spkError = ''; TR.review = emptyReview(); TR.spk = {}; TR.stale.clear();
     virtuals.clear(); closeMenu();
     S.tr = TR;
@@ -745,17 +747,17 @@
       const S = C().S;
       const names = Object.values(TR.progress).filter((p) => p.state === 'running').map((p) => { const c = S.cams.find((x) => x.id === p.groupId); return c ? c.shortLabel : ''; }).join(', ');
       h = `<div class="card"><h4>Transcribing…</h4>${P.html('transcript')}
-        <div class="row" style="margin-top:10px"><span class="hint">${esc(names || 'starting')}${(() => { const d = Object.values(TR.progress).filter((p) => p.state === 'running' && p.device).map((p) => p.device)[0]; return d ? ' · on the ' + esc(d.starting ? d.name : d.gpu ? 'graphics card' : 'processor') : ''; })()}</span><button class="btn small" id="tr-cancel">Stop</button></div>
-        <p class="hint" style="margin:8px 0 0">You can keep watching. Finished cameras appear below as they complete.</p></div>`;
+        <div class="row" style="margin-top:10px"><span class="hint">${esc(names || (TR.queued ? 'waiting for another case to finish' : 'starting'))}${(() => { const d = Object.values(TR.progress).filter((p) => p.state === 'running' && p.device).map((p) => p.device)[0]; return d ? ' · on the ' + esc(d.starting ? d.name : d.gpu ? 'graphics card' : 'processor') : ''; })()}</span><button class="btn small" id="tr-cancel">Stop</button></div>
+        <p class="hint" style="margin:8px 0 0">You can keep watching. Finished cameras appear below as they complete.</p>${autoRow()}</div>`;
     } else if (have < expected) {
       const mins = TR.data.audioMinutes || 0;
       h = `<div class="card"><h4>${have ? 'Finish the transcript' : 'Create a transcript'}</h4><p class="hint">Turns what each camera heard into searchable text on the shared timeline, and works out who is speaking. About ${mins} minutes of audio; ${(() => { const mac = bcs.platform === 'darwin'; const lo = Math.max(2, Math.round(mins / (mac ? 40 : 6))), hi = Math.max(5, Math.round(mins / (mac ? 14 : 2))); return mac ? `usually ${lo}–${hi} minutes on this computer` : st.gpu ? `roughly ${lo}–${hi} minutes on the processor alone, usually less when the graphics card can be used (a rough guess for this computer, not measured)` : `roughly ${lo}–${hi} minutes, depending on your processor (a rough guess for this computer, not measured)`; })()}. Runs locally.</p>
         ${st.gpuFailed ? `<p class="hint" style="margin:0 0 10px">The graphics card could not be used for transcription, so the processor is being used instead.</p>` : ''}
-        <button class="btn small primary" id="tr-go">${have ? 'Continue' : 'Generate transcript'}</button>${TR.error ? `<p class="hint" style="color:var(--bad);margin:8px 0 0">${esc(TR.error)}</p>` : ''}</div>`;
+        <button class="btn small primary" id="tr-go">${have ? 'Continue' : 'Generate transcript'}</button>${TR.error ? `<p class="hint" style="color:var(--bad);margin:8px 0 0">${esc(TR.error)}</p>` : ''}${autoRow()}</div>`;
     }
     // speaker detection card
     const spkHave = Object.keys(TR.spk).length;
-    if (!TR.running && have >= expected && expected > 0 && spkHave < expected) {
+    if (expected > 0 && spkHave < expected && (TR.spkRun.running || (!TR.running && have >= expected))) {
       const ss = TR.spkStatus || {};
       if (TR.spkRun.running) {
         h += `<div class="card"><h4>Identifying speakers…</h4>${P.html('speakers')}
@@ -772,34 +774,45 @@
     el.innerHTML = h;
     const bind = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
     bind('#tr-dl', () => { TR.model = { state: 'downloading', pct: 0 }; P.start('model'); bcs.invoke('transcript:downloadModel'); fillStatus(); });
-    bind('#tr-go', () => startTranscript());
+    bind('#tr-go', () => { TR.asked = true; TR.spkStopped = false; startTranscript(); if (sideBySide() && speakersMissing()) startSpeakers(); });
     bind('#tr-redo', async () => { await flush(); startTranscript({ redo: true }); });
     bind('#tr-cancel', () => bcs.invoke('transcript:cancel', C().S.project.id));
-    bind('#spk-go', startSpeakers);
-    bind('#spk-cancel', () => bcs.invoke('speakers:cancel', C().S.project.id));
+    bind('#spk-go', () => { TR.spkStopped = false; startSpeakers(); });
+    bind('#spk-cancel', () => { TR.spkStopped = true; bcs.invoke('speakers:cancel', C().S.project.id); });
+    bind('#tr-auto', () => { setAuto(!autoOn()); fillStatus(); });
   }
 
-  async function startTranscript(opts) {
-    const { id } = C().S.project;
-    Object.assign(TR, { error: '', running: true, progress: {}, overall: 0 });
-    P.start('transcript'); fillStatus();
-    if (await bcs.invoke('transcript:start', id, opts) || !isOpen({ projectId: id })) return;
-    TR.running = false; P.stop('transcript'); fillStatus();
-    C().toast('Another case is still being transcribed. Start this one when that has finished.', 8000);
+  // ---------- starting by itself after an import ----------
+  const AUTO_KEY = 'bcs.autoSpeech'; // one setting for every case, on unless turned off
+  const autoOn = () => { try { return localStorage.getItem(AUTO_KEY) !== 'off'; } catch (_) { return true; } };
+  const setAuto = (on) => { try { localStorage.setItem(AUTO_KEY, on ? 'on' : 'off'); } catch (_) { /* ignore */ } };
+  const autoRow = () => `<div class="row" style="margin-top:10px"><span class="hint">Start automatically after import</span><button class="toggle ${autoOn() ? 'on' : ''}" id="tr-auto" aria-label="Start automatically after import"></button></div>`;
+  // Transcription on the graphics card leaves the processor free for speaker identification, so both can run at once.
+  // On the processor they would only slow each other down, so speakers wait until the transcripts are finished.
+  const sideBySide = () => !!(TR.status && TR.status.gpu);
+  const speakersMissing = () => (TR.data.expected || 0) > 0 && Object.keys(TR.spk).length < TR.data.expected && !TR.spkRun.running;
+
+  function autoStart() {
+    const auto = C().S.project.autoSpeech || {}, st = TR.status || {};
+    if (!autoOn()) return;
+    const wanted = auto.transcript && st.engine && st.model && (TR.data.tracks || []).length < (TR.data.expected || 0);
+    const text = wanted && !TR.running;
+    if (text) startTranscript();
+    // Never downloads anything without being asked, so the speaker models must already be here.
+    const who = auto.speakers && TR.spkStatus && TR.spkStatus.ready && speakersMissing() && (sideBySide() || !TR.running) && (wanted || (TR.data.tracks || []).length > 0);
+    if (who) startSpeakers();
+    if (text || who) C().toast(`${text ? 'Transcribing' : 'Identifying speakers'}${text && who ? ' and identifying speakers' : ''} in the background. Follow or stop it in the Transcript tab.`, 7000);
+  }
+
+  function startTranscript(opts) {
+    Object.assign(TR, { error: '', running: true, queued: false, progress: {}, overall: 0 });
+    P.start('transcript'); bcs.invoke('transcript:start', C().S.project.id, opts); fillStatus();
   }
 
   function startSpeakers() {
     TR.spkError = '';
-    const { id } = C().S.project;
-    const run = () => {
-      if (!isOpen({ projectId: id })) return;
-      TR.spkRun = { running: true, overall: 0, progress: {} }; P.start('speakers'); fillStatus();
-      bcs.invoke('speakers:start', id).then((ok) => {
-        if (ok || !isOpen({ projectId: id })) return;
-        TR.spkRun.running = false; P.stop('speakers'); fillStatus();
-        C().toast('Speakers are still being identified for another case. Start this one when that has finished.', 8000);
-      });
-    };
+    const id = C().S.project.id;
+    const run = () => { if (!C().S.project || C().S.project.id !== id) return; TR.spkRun = { running: true, overall: 0, progress: {} }; P.start('speakers'); bcs.invoke('speakers:start', C().S.project.id); fillStatus(); };
     if (TR.spkStatus && TR.spkStatus.ready) return run();
     TR.spkModel = { state: 'downloading', pct: 0 };
     P.start('spkModel');
@@ -1025,6 +1038,7 @@
     if (l && l.text === TR.draft.was) return;
     const { text } = TR.draft, lost = dirty();
     endEdit();
+    const ta = $('#tr-list .tl-edit'); if (ta) ta.blur(); // lets the list be redrawn now
     if (lost) C().toast(`The line you were correcting has changed, so your words were not saved: “${text}”`, 30000, { label: 'Copy', fn: () => navigator.clipboard.writeText(text) });
   }
   function replay(l) {
@@ -1034,21 +1048,33 @@
     S.engine.play();
   }
   function cancelEdit() { endEdit(); fillList(); }
-  function finishEdit(l, text) { endEdit(); const before = TR.review.log.length; saveText(l, text); if (TR.review.log.length === before) fillList(); }
+  function finishEdit(l, text) { if (!TR.draft) return; endEdit(); const before = TR.review.log.length; saveText(l, text); if (TR.review.log.length === before) fillList(); }
 
   // ---------- events ----------
+  // Redraw the tab, but never while something is being typed there: that text would be lost. It is redrawn afterwards.
+  let redrawTimer = 0;
+  function redraw() {
+    clearTimeout(redrawTimer);
+    if (C().S.tab !== 'transcript') return;
+    const el = document.activeElement;
+    if (TR.editing || (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.closest('#panel'))) { fillStatus(); redrawTimer = setTimeout(redraw, 700); return; }
+    C().renderPanel();
+  }
+
   bcs.on('transcript:progress', async (m) => {
     const S = C().S; if (!isOpen(m)) return;
+    if (m.state === 'queued') TR.queued = true;
+    else if (TR.queued) { TR.queued = false; P.start('transcript'); }
     if (m.groupId != null) TR.progress[`${m.groupId}_${m.track}`] = m;
     if (m.overall != null) { TR.overall = m.overall; P.update('transcript', m.overall, 1, { skip: !!m.cached }); }
     if (m.state === 'error') { TR.error = m.error; TR.running = false; C().toast('Transcription stopped: ' + m.error, 8000); }
-    if (m.state === 'done') { await load(); if (isOpen(m) && S.tab === 'transcript' && !TR.editing) C().renderPanel(); }
+    if (m.state === 'done') { await load(); if (isOpen(m)) redraw(); }
     if (m.state === 'finished' || m.state === 'cancelled') {
       TR.running = false; await load(); if (!isOpen(m)) return;
       TR.running = false; // an earlier load may still have been reporting "running"
-      if (S.tab === 'transcript') C().renderPanel();
-      const expected = TR.data.expected || 0;
-      if (m.state === 'finished' && expected && (TR.data.tracks || []).length >= expected && Object.keys(TR.spk).length < expected && !TR.error) startSpeakers();
+      const expected = TR.data.expected || 0, ready = TR.spkStatus && TR.spkStatus.ready;
+      if (m.state === 'finished' && (TR.data.tracks || []).length >= expected && speakersMissing() && !TR.error && !TR.spkError && !TR.spkStopped && !TR._afterSpkModel && (ready || TR.asked)) startSpeakers();
+      redraw();
       return;
     }
     if (S.tab === 'transcript') fillStatus();
@@ -1059,8 +1085,8 @@
     const S = C().S; if (!isOpen(m)) return;
     if (m.overall != null) { TR.spkRun.overall = m.overall; P.update('speakers', m.overall, 1, { skip: !!m.cached }); }
     if (m.state === 'error') { TR.spkError = m.error; TR.spkRun.running = false; C().toast('Speaker detection stopped: ' + m.error, 8000); }
-    if (m.state === 'done') { const spk = await bcs.invoke('speakers:get', S.project.id); if (!isOpen(m)) return; TR.spk = spk; buildLines(); if (S.tab === 'transcript' && !TR.editing) { fillList(); fillPeople(); } }
-    if (m.state === 'finished' || m.state === 'cancelled') { TR.spkRun.running = false; await load(); if (!isOpen(m)) return; TR.spkRun.running = false; if (S.tab === 'transcript') C().renderPanel(); return; }
+    if (m.state === 'done') { const spk = await bcs.invoke('speakers:get', S.project.id); if (!isOpen(m)) return; TR.spk = spk; buildLines(); redraw(); }
+    if (m.state === 'finished' || m.state === 'cancelled') { TR.spkRun.running = false; await load(); if (!isOpen(m)) return; TR.spkRun.running = false; redraw(); return; }
     if (S.tab === 'transcript') fillStatus();
   });
   bcs.on('speakers:model', async (m) => {
@@ -1082,5 +1108,5 @@
   });
 
   window.BCS = window.BCS || {};
-  window.BCS.transcript = { reset, load, flush, panel, markNow, TR, buildLines, exportText, exportWord, wordModel, fillLangs, mergePeople, undoLast, persist, personNamed };
+  window.BCS.transcript = { reset, load, autoStart, flush, panel, markNow, TR, buildLines, exportText, exportWord, wordModel, fillLangs, mergePeople, undoLast, persist, personNamed };
 })();
