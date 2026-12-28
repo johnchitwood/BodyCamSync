@@ -11,7 +11,7 @@ const media = require('../src/main/media');
 const store = require('../src/main/store');
 const casework = require('../src/main/casework');
 const relink = require('../src/main/relink');
-const { analyze } = require('../src/main/analyze');
+const { analyze, discard, soundGuard } = require('../src/main/analyze');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bcs-add-'));
 let failed = 0;
@@ -43,6 +43,15 @@ const near = (a, b, ms = 5) => assert.ok(Math.abs(a - b) * 1000 <= ms, `${a} is 
   const made = new Map(p.groups.map((g) => [g.id, fs.statSync(g.tracks[0].wav).mtimeMs]));
 
   const early = cam(path.join(X, 'AnnEast_202505262159_BWC1-1.mp4'), 3); // sorts first, and starts earlier than the rest
+  for (const at of ['audio', 'sync']) await test(`adding cancelled at "${at}" leaves the case and its sound as they were`, async () => {
+    const file = path.join(store.casePath(id), 'project.json'), before = fs.readFileSync(file, 'utf8');
+    const undo = soundGuard(id), ac = new AbortController();
+    await assert.rejects(analyze(A, { emit: (m) => { if (m.phase === at) ac.abort(); }, add: [early], signal: ac.signal }), /cancelled/);
+    discard(A); undo();
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), before);
+    assert.deepStrictEqual(fs.readdirSync(path.join(store.casePath(id), 'audio')).sort(), [...ids].sort());
+  });
+
   await test('an added video joins the same case, lined up, and nothing else moves', async () => {
     const steps = [];
     store.update(id, (x) => { x.autoSpeech = { transcript: false, speakers: false }; }); // the first run is over

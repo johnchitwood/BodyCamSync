@@ -47,11 +47,9 @@ function audioSource(g) {
 }
 
 // `stageFor`: a case id when this file should first be copied to this computer (see staging.js), else null.
-async function extractGroupAudio(g, src, pdir, emit, label, stageFor = null) {
 // The sound is made in a folder of its own and replaces what the case already has only once it is whole, so stopping or
 // failing part way leaves the earlier sound in use (the originals may be on a drive that isn't connected next time).
-async function extractGroupAudio(g, pdir, emit, label, stageFor = null, signal = null) {
-  const src = audioSource(g);
+async function extractGroupAudio(g, src, pdir, emit, label, stageFor = null, signal = null) {
   if (!src) return null;
   const final = path.join(pdir, 'audio', g.id), out = `${final}.new`;
   fs.rmSync(out, { recursive: true, force: true });
@@ -164,9 +162,8 @@ function syncWorkers(groups, pairs) {
   return Math.max(1, Math.min(8, byCpu, byMem, pairs));
 }
 
-async function syncGroups(groups, emit, signal = null) {
-  const n = syncWorkers(groups);
-  const wp = makePool(n);
+// `known` holds the ids of cameras already compared with each other, so only pairs with another camera are matched.
+async function syncGroups(groups, emit, known = new Set(), signal = null) {
   const pairs = [];
   for (let i = 0; i < groups.length; i++) for (let j = i + 1; j < groups.length; j++) if (!(known.has(groups[i].id) && known.has(groups[j].id))) pairs.push([i, j]);
   if (!pairs.length) return [];
@@ -265,8 +262,10 @@ function solve(groups, edges, fixed = new Map()) {
 // ---------- main entry ----------
 // `files` (optional): a hand-picked list of video files, used instead of scanning a whole folder.
 // `notFrom` (optional): earlier cases the user said this one is not a continuation of.
+// `add` (optional): videos from anywhere to add to this case. They are remembered in the case's `added` list, apart from
+// its folder or selection, so the case keeps its id and everything saved under it.
 // `signal` (optional): stops the work; analyze then fails with the message "cancelled" once nothing is running any more.
-async function analyze(folder, { emit, force = false, files: selected = null, notFrom = [], signal = null }) {
+async function analyze(folder, { emit, force = false, files: selected = null, notFrom = [], add = [], signal = null }) {
   const id = selected ? store.idForFiles(selected) : store.idFor(folder);
   const pdir = store.dir(id);
   const saved = store.load(id);
@@ -390,7 +389,7 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
   if (todo.length) {
     await pool(todo, 2, async (g) => {
       stopIf(signal);
-      const r = await extractGroupAudio(g, pdir, (_, p) => { frac.set(g.id, p); reportAudio(); }, g.label, toStage.has(g.id) ? id : null, signal);
+      const r = await extractGroupAudio(g, sourceOf.get(g.id), pdir, (_, p) => { frac.set(g.id, p); reportAudio(); }, g.label, toStage.has(g.id) ? id : null, signal);
       if (r && r.fingerprint) fingerprints.push(r.fingerprint);
       if (!r) { g.tracks = []; g.audioSource = null; g.extractVersion = EXTRACT_VERSION; frac.set(g.id, 1); return; }
       g.tracks = r.tracks; g.audioSource = r.source; g.sourceKey = r.sourceKey; g.extractVersion = EXTRACT_VERSION;
@@ -407,8 +406,9 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
     for (const g of groups) { const pg = prevGroups.get(g.id); g.start = pg.start; g.syncMethod = pg.syncMethod; g.syncQuality = pg.syncQuality; }
   } else if (groups.length > 1) {
     send('sync', 'Matching audio between cameras', 0.6, '');
-    const edges = await syncGroups(groups, (label, p) => send('sync', 'Matching audio between cameras', 0.6 + 0.38 * p, label), signal);
-    const residuals = solve(groups, edges);
+    const edges = known.size ? prev.sync.edges.filter((e) => known.has(e.a) && known.has(e.b)) : [];
+    edges.push(...await syncGroups(groups, (label, p) => send('sync', 'Matching audio between cameras', 0.6 + 0.38 * p, label), known, signal));
+    const residuals = solve(groups, edges, fixed);
     sync = { key: syncKey, edges, residuals, solvedAt: Date.now() };
   } else {
     groups[0].start = 0; groups[0].syncMethod = 'reference'; groups[0].syncQuality = { level: 'reference' };
@@ -496,4 +496,12 @@ function discard(folder, files) {
   if (!store.load(id)) fs.rmSync(path.join(store.casePath(id), 'audio'), { recursive: true, force: true });
 }
 
-module.exports = { analyze, decorate, discard };
+// Before adding videos to a case: the returned function removes sound made since then, for cameras that were not added after all.
+function soundGuard(id) {
+  const dir = path.join(store.casePath(id), 'audio');
+  const list = () => { try { return fs.readdirSync(dir); } catch (_) { return []; } };
+  const had = new Set(list());
+  return () => { for (const n of list()) if (!had.has(n)) fs.rmSync(path.join(dir, n), { recursive: true, force: true }); };
+}
+
+module.exports = { analyze, decorate, discard, soundGuard };
