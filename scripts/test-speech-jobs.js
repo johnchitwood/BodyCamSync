@@ -89,6 +89,17 @@ async function identify(id, identifyWith, plan = { atOnce: 3, threads: 2 }) {
     await Promise.all([a, b, c]);
     assert.deepStrictEqual(log, ['run a', 'b queued', 'c queued', 'b cancelled', 'a finished', 'run c', 'c finished']);
   });
+  await test('a camera added while its case is being worked on is included', async () => {
+    const id = makeCase([200, 100]), e = engine({ ms: 80 }), run = identify(id, e);
+    await wait(20);
+    const wav = path.join(store.dir(id), 's2.wav'); fs.writeFileSync(wav, 'x'.repeat(200));
+    store.update(id, (p) => { p.groups.push({ id: 'cam2', files: [{ duration: 50 }], tracks: [{ index: 0, wav, silent: false }] }); });
+    speakers.again(id);
+    const seen = await run;
+    assert.deepStrictEqual(e.calls.map((c) => c[0]), [0, 1, 2]); assert.strictEqual(Object.keys(speakers.getSpeakers(id)).length, 3);
+    assert.strictEqual(seen.filter((m) => m.state === 'finished').length, 1);
+    speakers.again(id); assert.strictEqual(speakers.busy(id), false); // nothing running: nothing to do
+  });
   await test('starting again right after Stop works', async () => {
     let runs = 0; const seen = [], q = caseQueue((_id, _emit, _o, signal) => { runs++; return new Promise((r) => { if (runs === 2) r(); else signal.addEventListener('abort', () => setTimeout(r, 30)); }); });
     q.start('a', (m) => seen.push(m.state)); q.cancel('a'); await q.start('a', (m) => seen.push(m.state));

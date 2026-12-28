@@ -304,9 +304,12 @@
     ['dragenter', 'dragover'].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); if ($('#app').dataset.view === 'welcome') drop.classList.add('over'); }));
     ['dragleave', 'drop'].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); if (ev === 'dragleave' && e.relatedTarget) return; drop.classList.remove('over'); }));
     document.addEventListener('drop', (e) => {
-      if ($('#app').dataset.view !== 'welcome') return;
-      // a dropped folder opens as a folder; dropped files open as just those files
+      const view = $('#app').dataset.view;
+      if (view !== 'welcome' && view !== 'workspace') return;
       const paths = Array.from((e.dataTransfer && e.dataTransfer.files) || []).map((f) => bcs.pathForFile(f)).filter(Boolean);
+      // dropped on an open case: added to it
+      if (view === 'workspace') { if (paths.length) addVideos(paths); return; }
+      // a dropped folder opens as a folder; dropped files open as just those files
       if (paths.length) openFolder(paths.length === 1 ? paths[0] : paths);
     });
     $('#search-all').onclick = () => window.BCS.searchAll.open();
@@ -314,6 +317,7 @@
     bcs.on('cases:copied', () => { if ($('#app').dataset.view === 'welcome') loadRecents(); });
     if (bcs.test) { document.title = 'BodyCamSync Test'; $('#tb-test').hidden = false; }
     bcs.on('menu:openFiles', chooseFiles);
+    bcs.on('menu:addVideos', () => addVideos());
     bcs.on('menu:backup', () => caseFile('case:backup'));
     bcs.on('menu:restore', () => caseFile('case:restore'));
     bcs.on('menu:openRecent', (sel) => { if (sel) openFolder(sel); });
@@ -366,7 +370,7 @@
     P.refresh('analysis');
     setView('processing');
     const off = bcs.on('analysis:progress', setStep);
-    const r = await bcs.invoke('project:open', folder, opts);
+    const r = await run();
     off();
     if (mine !== opening) return false; // another case was chosen meanwhile, and the screen is about that one
     P.stop('analysis');
@@ -449,13 +453,14 @@
     });
   }
 
-  const savePrefs = debounce(() => {
+  const writePrefs = async () => {
     if (!S.project) return;
     const prefs = { visible: {}, angle: {}, track: {}, mode: S.mode, active: S.engine.activeId, proxies: S.useProxies, autoProxies: S.autoProxies, captions: S.captions, capSpeakers: S.capSpeakers, capSize: S.capSize, vision: S.vision };
     for (const c of S.cams) { prefs.visible[c.id] = c.visible !== false; prefs.angle[c.id] = c.angle; if (c.track) prefs.track[c.id] = c.track.index; }
     S.project.prefs = prefs;
-    bcs.invoke('project:setPrefs', S.project.id, prefs);
-  }, 400);
+    await bcs.invoke('project:setPrefs', S.project.id, prefs);
+  };
+  const savePrefs = debounce(writePrefs, 400);
 
   function enterWorkspace(project) {
     clearToasts(); // they were about the case before
@@ -496,7 +501,8 @@
     loadRecents();
     updateTags();
     S.engine.on('source', updateTags);
-    const notes = [];
+    const add = project.addResult;
+    const notes = [...(add ? addedNotes(add) : []), ...(extra.notes || [])];
     const miss = project.skipped || [];
     if (miss.length) notes.push(`${miss.length} item${miss.length === 1 ? ' was' : 's were'} not opened: ${miss.slice(0, 3).map((x) => x.name).join(', ')}${miss.length > 3 ? ', …' : ''}. Listed under Advanced, Files.`);
     const redo = (project.droppedNudges || []).map((d) => { const c = S.cams.find((x) => x.id === d.id); return c ? `${c.shortLabel} (${signedMs(d.seconds)})` : ''; }).filter(Boolean);
@@ -511,7 +517,7 @@
     RP().reset();
     RP().load().then(() => { if (S.tab === 'report') renderPanel(); });
     VZ().reset();
-    TX().load().then(() => { if (S.project !== project) return; TX().autoStart(); VZ().load(); if (['transcript', 'report', 'playback'].includes(S.tab)) renderPanel(); CC().refresh(); updateTransport(); });
+    TX().load().then(() => { if (S.project !== project) return; TX().autoStart(notes.join(' ')); VZ().load(); if (['transcript', 'report', 'playback'].includes(S.tab)) renderPanel(); CC().refresh(); updateTransport(); });
     if (!S._trWired) { S._trWired = true; S.engine.on('time', throttle(() => TX().markNow(false), 250)); }
     // Make local copies in the background (they make seeking instant), and measure seek speed meanwhile.
     if (S.autoProxies) setTimeout(() => { if (S.project === project) maybeAutoProxies(); }, 2500);
@@ -802,6 +808,7 @@
       <p class="hint" style="margin:12px 0 4px">While you correct a transcript line:</p><div class="keys">
       ${key(`${window.BCS_KEYS.mod}J`, 'Hear the line again')}${key(`${window.BCS_KEYS.mod}K`, 'Play or pause')}</div>`;
     p.innerHTML = h;
+    $('#cams-add').onclick = () => addVideos();
     $$('.cam-row', p).forEach((row) => {
       const id = row.dataset.id;
       row.addEventListener('click', (e) => {
@@ -1038,6 +1045,7 @@
         const flags = [];
         if (f.derivative) flags.push('<span class="badge warn" title="This file was re-encoded after it left the camera system">Re-encoded copy</span>');
         if (f.variableFrameRate) flags.push('<span class="badge">Variable frame rate</span>');
+        if (f.added) flags.push('<span class="badge" title="Added to this case after the first import">Added</span>');
         if (!f.exists) flags.push('<span class="badge bad">Missing</span>');
         h += `<div class="file" data-path="${esc(f.path)}">
           <div class="row"><div class="f-name">${esc(f.name)}</div><button class="btn ghost" data-act="reveal">Show in folder</button></div>
@@ -1045,6 +1053,7 @@
           ${flags.length ? `<div class="acts">${flags.join('')}</div>` : ''}
           ${live && live.state === 'running' ? `<div class="progress"><div style="width:${Math.round((live.pct || 0) * 100)}%"></div></div>` : ''}
           ${hash ? `<div class="f-hash">SHA-256 ${hash}</div>` : ''}
+          ${f.added ? '<button class="btn small ghost" data-act="unadd" style="margin-top:8px">Remove from case…</button>' : ''}
         </div>`;
       }
     }
@@ -1052,6 +1061,17 @@
     window.BCS.integrity.bind(p);
     const hsb = $('#hash-start'); if (hsb) hsb.onclick = () => { S.hash = { running: true, overall: 0, files: {} }; P.start('hash'); bcs.invoke('hash:start', S.project.id); renderPanel(); };
     const hcb = $('#hash-cancel'); if (hcb) hcb.onclick = () => bcs.invoke('hash:cancel');
+    $$('.file [data-act=unadd]', p).forEach((b) => {
+      b.onclick = () => {
+        const file = b.closest('.file').dataset.path;
+        const box = document.createElement('div'); box.className = 'inline-confirm'; box.style.marginTop = '8px'; box.style.flexWrap = 'wrap';
+        box.innerHTML = '<span>Take this video out of the case? The file is not touched, and work on it comes back if you add it again.</span><button class="btn small ghost">Keep</button><button class="btn small primary">Remove</button>';
+        const [keep, go] = $$('button', box);
+        keep.onclick = () => box.replaceWith(b);
+        go.onclick = () => { go.disabled = true; removeAdded(file); };
+        b.replaceWith(box); keep.focus();
+      };
+    });
     $$('.file [data-act=reveal]', p).forEach((b) => { b.onclick = () => bcs.invoke('shell:reveal', b.closest('.file').dataset.path); });
   }
 

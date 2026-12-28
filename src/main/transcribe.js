@@ -284,4 +284,4 @@ function getTranscripts(projectId) {
   return { tracks, expected: trackList(project).length, audioMinutes, running: queue.busy(projectId) };
 }
 
-module.exports = { editKey, clean, newKey, deviceFromLog, status, downloadModels, transcribeProject, cancel, getTranscripts };
+module.exports = { editKey, clean, newKey, deviceFromLog, status, downloadModels, transcribeProject, cancel, again: queue.again, getTranscripts };

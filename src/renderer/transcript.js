@@ -800,7 +800,8 @@
   const sideBySide = () => !!(TR.status && TR.status.gpu);
   const speakersMissing = () => (TR.data.expected || 0) > 0 && Object.keys(TR.spk).length < TR.data.expected && !TR.spkRun.running;
 
-  function autoStart() {
+  // `notes`: a message about the import that is still on screen, kept in front of this one.
+  function autoStart(notes = '') {
     const auto = C().S.project.autoSpeech || {}, st = TR.status || {};
     if (!autoOn()) return;
     const wanted = auto.transcript && st.engine && st.model && (TR.data.tracks || []).length < (TR.data.expected || 0);
@@ -809,7 +810,7 @@
     // Never downloads anything without being asked, so the speaker models must already be here.
     const who = auto.speakers && TR.spkStatus && TR.spkStatus.ready && speakersMissing() && (sideBySide() || !TR.running) && (wanted || (TR.data.tracks || []).length > 0);
     if (who) startSpeakers();
-    if (text || who) C().toast(`${text ? 'Transcribing' : 'Identifying speakers'}${text && who ? ' and identifying speakers' : ''} in the background. Follow or stop it in the Transcript tab.`, 7000);
+    if (text || who) C().toast(`${notes ? notes + ' ' : ''}${text ? 'Transcribing' : 'Identifying speakers'}${text && who ? ' and identifying speakers' : ''} in the background. Follow or stop it in the Transcript tab.`, notes ? 15000 : 7000);
   }
 
   function startTranscript(opts) {

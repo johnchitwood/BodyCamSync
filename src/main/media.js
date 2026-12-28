@@ -145,12 +145,14 @@ function listVideos(root, maxDepth = 3, skipped = []) {
 }
 
 // A selection can mix files and folders; folders contribute the videos inside them.
-function expandPaths(paths) {
+// `skipped` (optional) collects what was left out, as in listVideos.
+function expandPaths(paths, skipped = []) {
   const out = new Set();
   for (const p of paths) {
-    let st; try { st = fs.statSync(p); } catch (_) { continue; }
-    if (st.isDirectory()) listVideos(p).forEach((v) => out.add(v));
+    let st; try { st = fs.statSync(p); } catch (_) { skipped.push({ path: p, reason: 'missing' }); continue; }
+    if (st.isDirectory()) listVideos(p, 3, skipped).forEach((v) => out.add(v));
     else if (VIDEO_EXT.has(path.extname(p).toLowerCase()) && !path.basename(p).startsWith('.')) out.add(p);
+    else skipped.push({ path: p, reason: 'format' });
   }
   return [...out].sort();
 }
@@ -188,20 +190,32 @@ function kindOf(unit) {
   return 'other';
 }
 
-function groupFiles(files) {
+// `keep` (optional) holds what must not change once a case exists: `order` (camera ids in the order they were lettered),
+// `groups` (the saved cameras, whose files keep their angle letter) and `added` (paths of videos added to the case later).
+// Camera letters get cited, and local copies and face results are filed by angle, so new videos only ever go at the end.
+function groupFiles(files, keep = {}) {
   const map = new Map();
+  const added = new Set(keep.added || []);
+  files = [...files.filter((f) => !added.has(f.path)), ...files.filter((f) => added.has(f.path))];
   for (const f of files) {
     const pn = parseName(f.path);
-    const key = pn.stamp ? `${pn.officer}|${pn.stamp}|${pn.unit}` : `file|${f.name}`;
+    let key = pn.stamp ? `${pn.officer}|${pn.stamp}|${pn.unit}` : `file|${f.name}`;
+    // An added video that merely has the same plain name ("Video 1.mp4") as another is a different camera, not an angle of it.
+    if (!pn.stamp && added.has(f.path) && map.has(key)) key = `file|${f.name}|${f.size}`;
     if (!map.has(key)) map.set(key, { key, pn, files: [] });
     map.get(key).files.push({ ...f, suffix: pn.suffix });
   }
   const groups = [];
+  const savedAngles = new Map((keep.groups || []).map((g) => [g.key, new Map(g.files.map((f) => [`${f.name}|${f.size}`, f.angle]))]));
   for (const g of map.values()) {
     const kind = g.pn.stamp ? kindOf(g.pn.unit) : 'other';
     // order: originals first, then by resolution, then name
     g.files.sort((a, b) => (a.derivative - b.derivative) || ((b.width * b.height) - (a.width * a.height)) || a.name.localeCompare(b.name));
-    g.files.forEach((f, i) => { f.angle = String.fromCharCode(65 + i); });
+    const was = savedAngles.get(g.key) || new Map(), used = new Set();
+    for (const f of g.files) { const a = was.get(`${f.name}|${f.size}`); f.angle = a && !used.has(a) ? a : null; if (f.angle) used.add(f.angle); }
+    let next = 65;
+    for (const f of g.files) if (!f.angle) { while (used.has(String.fromCharCode(next))) next++; f.angle = String.fromCharCode(next); used.add(f.angle); }
+    g.files.sort((a, b) => (a.angle < b.angle ? -1 : 1));
     const durations = g.files.map((f) => f.duration);
     groups.push({
       id: require('crypto').createHash('sha1').update(g.key).digest('hex').slice(0, 10),
@@ -216,6 +230,9 @@ function groupFiles(files) {
   }
   // stable order: officer, kind (in-car first), unit
   groups.sort((a, b) => a.officer.localeCompare(b.officer) || (a.kind === 'incar' ? -1 : 1) - (b.kind === 'incar' ? -1 : 1) || a.unit.localeCompare(b.unit));
+  // cameras already in the case keep their place (and so their letter); the rest follow
+  const rank = new Map((keep.order || []).map((id, i) => [id, i]));
+  if (rank.size) groups.sort((a, b) => (rank.has(a.id) ? rank.get(a.id) : Infinity) - (rank.has(b.id) ? rank.get(b.id) : Infinity) || 0);
   // labels
   for (const g of groups) {
     const last = g.officer ? g.officer.split(' ').slice(-1)[0] : '';

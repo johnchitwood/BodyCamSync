@@ -162,4 +162,4 @@ function foldSmall(sp, minSec) {
   return { segments: sp.segments.map((s) => ({ s: s.s, e: s.e, c: remap.has(s.c) ? remap.get(s.c) : -1 })), clusters };
 }
 
-module.exports = { status, downloadModels, diarizeProject, cancel, busy: queue.busy, getSpeakers, identify, plan };
+module.exports = { status, downloadModels, diarizeProject, cancel, again: queue.again, busy: queue.busy, getSpeakers, identify, plan };
