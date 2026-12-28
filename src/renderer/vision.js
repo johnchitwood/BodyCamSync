@@ -14,6 +14,7 @@
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+  const howLong = (d) => (d < 1 ? 'under a second' : d < 59.5 ? plural(Math.round(d), 'second') : C().tm(Math.round(d)));
   const GREY = '#c9ced6';
   const PAGE = 60;
 
@@ -112,7 +113,7 @@
   // What is selected in the panel: { person: id } | { face: key of the group's clearest face } | { cls: 'car' }
   function selected() {
     const o = V.open; if (!o) return [];
-    if (o.cls) return objects(o.cls).map((s) => ({ s, sure: true, color: '#f1df76' }));
+    if (o.cls) return objects(o.cls).map((s) => ({ s, sure: true, color: '#000' }));
     const r = sorted();
     if (o.person) { const p = r.people.get(o.person); const color = (person(o.person) || {}).color || GREY; return p ? [...p.confirmed.map((s) => ({ s, sure: true, color })), ...p.possible.map((x) => ({ s: x.s, sure: false, color, score: x.score }))] : []; }
     const g = r.groups.find((x) => x.items.some((s) => s.key === o.face));
@@ -166,7 +167,7 @@
   function progressText() {
     if (V.model) return `${Math.round(V.model.pct * 100)}%`;
     const sec = (Date.now() - V.startedAt) / 1000, left = V.overall > 0.01 && sec > 8 ? (sec / V.overall) * (1 - V.overall) : null;
-    return `${Math.floor(V.overall * 100)}%${left == null ? '' : left < 90 ? ' · about a minute left' : ` · about ${Math.round(left / 60)} min left`}`;
+    return `${Math.floor(V.overall * 100)}%${left == null ? '' : left < 90 ? ', about a minute left' : `, about ${Math.round(left / 60)} min left`}`;
   }
   function tick() { // progress only, so a name being typed is left alone
     const bar = $('#vz-bar'), txt = $('#vz-pct');
@@ -185,10 +186,10 @@
     if (V.running) {
       const names = Object.values(V.active).map((a) => { const c = S.cams.find((x) => x.id === a.groupId); return c ? c.shortLabel : ''; }).join(', ');
       return `<div class="card"><h4>Looking through the video…</h4><div class="progress"><div id="vz-bar" style="width:${Math.round(V.overall * 100)}%"></div></div>
-        <div class="row" style="margin-top:10px"><span class="hint"><span id="vz-pct">${progressText()}</span>${names ? ` · ${esc(names)} · on the ${V.gpu ? 'graphics card' : 'processor'}` : ' · starting'}</span><button class="btn small" id="vz-stop">Stop</button></div>
+        <div class="row" style="margin-top:10px"><span class="hint"><span id="vz-pct">${progressText()}</span>${names ? `, ${esc(names)}, on the ${V.gpu ? 'graphics card' : 'processor'}` : ', starting'}</span><button class="btn small" id="vz-stop">Stop</button></div>
         <p class="hint" style="margin:8px 0 0">You can keep working. Each camera’s results appear when it finishes.</p></div>`;
     }
-    const errs = V.errors.map((e) => { const c = S.cams.find((x) => x.id === e.groupId); return `<p class="hint vz-bad">${esc(c ? c.shortLabel : '')}: ${esc(e.error)}</p>`; }).join('');
+    const errs = V.errors.map((e) => { const c = S.cams.find((x) => x.id === e.groupId); return `<p class="bad">${esc(c ? c.shortLabel : '')}: ${esc(e.error)}</p>`; }).join('');
     if (!todo.length) {
       const light = S.cams.some((c) => (V.results[slotOf(c)] || {}).device === 'cpu');
       return errs || (light && st.gpu) ? `<div class="card">${errs}${light && st.gpu ? '<div class="row"><span class="hint">Some cameras were done on the processor with the lighter object model.</span><button class="btn small" id="vz-again">Look again</button></div>' : ''}</div>` : '';
@@ -197,21 +198,21 @@
     return `<div class="card"><h4>${some ? `Look through ${plural(todo.length, 'more camera')}` : 'Find people and objects'}</h4>
       <p class="hint">Looks through ${mins < 1 ? 'less than a minute' : `about ${plural(mins, 'minute')}`} of video for faces, people, vehicles and everyday objects, and follows each one from picture to picture. Runs on this computer; no video or face leaves it.${st.ready ? '' : ` Needs a one-time ${st.downloadMB} MB download.`}${st.gpu ? '' : ' The graphics card isn’t available for this, so it will run on the processor and take much longer.' + (st.gpuError ? ` (${esc(st.gpuError)})` : '')}</p>
       <button class="btn small primary" id="vz-go">${st.ready ? 'Look through the video' : 'Download and start'}</button>
-      ${V.modelError ? `<p class="hint vz-bad">${esc(V.modelError)}</p>` : ''}${errs}</div>`;
+      ${V.modelError ? `<p class="bad">${esc(V.modelError)}</p>` : ''}${errs}</div>`;
   }
 
   function sightRow(s, act, extra = '') {
-    return `<div class="vz-row" data-key="${esc(s.key)}"><button class="vz-go" data-act="jump" title="Go to this moment">${thumb(s)}<span class="vz-when">${C().ctab(s.cam_, true)}<span class="mono">${C().hms(s.t0)}</span><em>${s.t1 - s.t0 < 1 ? 'under 1 sec' : `${Math.round(s.t1 - s.t0)} sec`}${extra}</em></span></button><span class="vz-acts">${act}</span></div>`;
+    return `<div class="vz-row" data-key="${esc(s.key)}"><button class="vz-go" data-act="jump" title="Go to this moment">${thumb(s)}<span class="vz-when"><b>${C().tm(s.t0)}</b>&ensp;${esc(s.cam_.shortLabel)}<em>In view for ${howLong(s.t1 - s.t0)}${extra}</em></span></button><span class="vz-acts">${act}</span></div>`;
   }
-  const hopBar = '<span class="mini-seg"><button data-act="prev" title="Previous appearance">‹ Previous</button><button data-act="next" title="Next appearance">Next ›</button></span>';
+  const hopBar = '<span class="hops"><button data-act="prev" title="Previous appearance">Previous</button><button data-act="next" title="Next appearance">Next</button></span>';
 
   function personHtml(id, p) {
-    const o = V.open && V.open.person === id, who = person(id), face = [...p.confirmed].sort((a, b) => b.q - a.q)[0];
-    let h = `<div class="vz-person ${o ? 'open' : ''}" data-pid="${esc(id)}"><button class="vz-head" data-act="person" aria-expanded="${o}" style="--sp:${who.color}">${thumb(face, 'round')}<span><b>${esc(nameOf(id))}</b><em>${p.confirmed.length} confirmed${p.possible.length ? ` · <u>${p.possible.length} to check</u>` : ''}</em></span></button>`;
+    const o = V.open && V.open.person === id, face = [...p.confirmed].sort((a, b) => b.q - a.q)[0];
+    let h = `<div class="vz-person ${o ? 'open' : ''}" data-pid="${esc(id)}"><div class="vz-top"><button class="vz-head" data-act="person" aria-expanded="${!!o}">${thumb(face)}<span><b>${esc(nameOf(id))}</b><em>${p.confirmed.length} confirmed${p.possible.length ? `, ${p.possible.length} to check` : ''}</em></span></button>${o ? `${hopBar}<button class="btn ghost" style="font-weight:400" data-act="unname">Remove name</button>` : ''}</div>`;
     if (o) {
-      h += `<div class="vz-body"><div class="row">${hopBar}<button class="btn small ghost" data-act="unname">Remove name</button></div>`;
-      if (p.possible.length) h += `<div class="row vz-sub"><b>Is this ${esc(nameOf(id))}?</b>${p.possible.length > 1 ? `<button class="linkbtn" data-act="yesall">Yes to all ${p.possible.length}</button>` : ''}</div>${p.possible.slice(0, V.more.p || PAGE).map(({ s, score }) => sightRow(s, '<button class="btn small" data-act="yes">Yes</button><button class="btn small ghost" data-act="no">No</button>', ` · similarity ${score.toFixed(2)}`)).join('')}${more('p', p.possible.length)}`;
-      h += `<div class="vz-sub"><b>Confirmed</b></div>${p.confirmed.slice(0, V.more.c || PAGE).map((s) => sightRow(s, '<button class="btn small ghost" data-act="no" title="This is someone else">Not them</button>')).join('')}${more('c', p.confirmed.length)}</div>`;
+      h += '<div class="vz-body">';
+      if (p.possible.length) h += `<div class="row vz-sub"><b>Is this ${esc(nameOf(id))}?</b>${p.possible.length > 1 ? `<button class="linkbtn" data-act="yesall">Yes to all ${p.possible.length}</button>` : ''}</div>${p.possible.slice(0, V.more.p || PAGE).map(({ s, score }) => sightRow(s, '<button class="btn small primary" data-act="yes">Yes</button><button class="btn small" data-act="no">No</button>', `, similarity ${score.toFixed(2)}`)).join('')}${more('p', p.possible.length)}`;
+      h += `<div class="vz-sub"><b>Confirmed</b></div>${p.confirmed.slice(0, V.more.c || PAGE).map((s) => sightRow(s, '<button class="btn ghost" data-act="no" title="This is someone else">Not them</button>')).join('')}${more('c', p.confirmed.length)}</div>`;
     }
     return h + '</div>';
   }
@@ -225,8 +226,8 @@
       const o = V.open && V.open.face ? list.find((g) => g.items.some((s) => s.key === V.open.face)) : null;
       if (o) h += `<div class="vz-name" data-key="${esc(o.best.key)}"><div class="row">${thumb(o.best, 'big')}<span class="grow"><b>Who is this?</b><form id="vz-form"><input id="vz-input" list="vz-people" placeholder="Name" autocomplete="off" value="${esc(V.draft)}"><datalist id="vz-people">${TX().TR.review.people.map((p) => `<option value="${esc(p.name)}">`).join('')}</datalist><button class="btn small primary">Save</button></form></span></div>
         <p class="hint">${o.items.length > 1 ? 'Naming confirms this picture. The look-alikes below are then yours to check one by one.' : 'The app will then look for this face on every camera.'}</p>
-        <div class="row">${hopBar}<button class="btn small ghost" data-act="close">Close</button></div>${o.items.slice(0, V.more.f || PAGE).map((s) => sightRow(s, '')).join('')}${more('f', o.items.length)}</div>`;
-      h += `<div class="vz-grid">${list.slice(0, V.more.g || PAGE).map((g) => `<button data-act="face" data-key="${esc(g.best.key)}" class="${o === g ? 'on' : ''}" title="Seen ${plural(g.items.length, 'time')}, first at ${C().hms(g.items[0].t0)}">${thumb(g.best)}<span>${g.items.length > 1 ? g.items.length + '×' : C().hms(g.items[0].t0).replace(/^00:/, '')}</span></button>`).join('')}</div>${more('g', list.length)}`;
+        <div class="row">${hopBar}<button class="btn ghost" data-act="close">Close</button></div>${o.items.slice(0, V.more.f || PAGE).map((s) => sightRow(s, '')).join('')}${more('f', o.items.length)}</div>`;
+      h += `<div class="vz-grid">${list.slice(0, V.more.g || PAGE).map((g) => `<button data-act="face" data-key="${esc(g.best.key)}" class="${o === g ? 'on' : ''}" title="Seen ${plural(g.items.length, 'time')}, first at ${C().tm(g.items[0].t0)}">${thumb(g.best)}<span>${g.items.length > 1 ? g.items.length + ' times' : C().tm(g.items[0].t0)}</span></button>`).join('')}</div>${more('g', list.length)}`;
     } else h += '<p class="hint">No clear faces left to name.</p>';
     if (small) h += `<button class="linkbtn vz-more" id="vz-small">${V.small ? 'Hide' : 'Show'} ${plural(small, 'face')} too small, blurred or mixed to compare</button>`;
     return h;
@@ -234,20 +235,22 @@
 
   function panel(p) {
     const done = Object.keys(V.results).length && C().S.cams.some((c) => V.results[slotOf(c)]);
-    let h = `<div class="vz">${statusCard()}`;
-    if (done) {
+    let h = '<div class="vz">';
+    if (!done) h += statusCard();
+    else {
       const r = sorted(), F = TX().TR.review.faces || {}, counts = {};
       for (const o of objects()) counts[o.f.cls] = (counts[o.f.cls] || 0) + 1;
-      h += `<div class="row vz-show"><span>Boxes on the video</span><span class="mini-seg" id="vz-show">${[['off', 'Off'], ['selected', 'Selected'], ['faces', 'Faces'], ['all', 'All']].map(([v, t]) => `<button data-v="${v}" class="${V.show === v ? 'on' : ''}">${t}</button>`).join('')}</span></div>`;
-      if (V.lost) h += `<p class="hint vz-bad">${plural(V.lost, 'confirmed face')} from an earlier look could not be found again. The decision is still saved.</p>`;
+      h += `<div class="bar-row vz-show"><span class="grow">Boxes on the video</span><span class="mini-seg" id="vz-show">${[['off', 'Off'], ['selected', 'Selected'], ['faces', 'Faces'], ['all', 'All']].map(([v, t]) => `<button data-v="${v}" class="${V.show === v ? 'on' : ''}">${t}</button>`).join('')}</span></div>`;
+      h += statusCard();
+      if (V.lost) h += `<p class="bad">${plural(V.lost, 'confirmed face')} from an earlier look could not be found again. The decision is still saved.</p>`;
       h += '<div class="section-label group-title">People you named</div>';
       const named = [...r.people].sort((a, b) => nameOf(a[0]).localeCompare(nameOf(b[0])));
       h += named.length ? named.map(([id, x]) => personHtml(id, x)).join('') + `<div class="row vz-level"><span class="hint">How alike a face must be to suggest it</span><span class="mini-seg" id="vz-level">${[['loose', 'Loose'], ['normal', 'Normal'], ['strict', 'Strict']].map(([v, t]) => `<button data-v="${v}" class="${(F.level || 'normal') === v ? 'on' : ''}">${t}</button>`).join('')}</span></div>`
         : '<p class="hint">Pick a face below, or click one in the video, and give it a name. The app then looks for that person on every camera and asks you about each match.</p>';
-      h += `<div class="section-label group-title">Faces without a name</div>${facesHtml(r.groups)}`;
+      h += `<div class="rule"></div><div class="section-label group-title">Faces without a name</div>${facesHtml(r.groups)}`;
       h += `<div class="section-label group-title">Objects</div><div class="vz-chips">${Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([c, n]) => `<button data-act="cls" data-cls="${esc(c)}" class="${V.open && V.open.cls === c ? 'on' : ''}">${esc(c)} <em>${n}</em></button>`).join('') || '<span class="hint">None found.</span>'}</div>`;
-      if (V.open && V.open.cls) { const list = objects(V.open.cls); h += `<div class="row vz-sub">${hopBar}<span class="hint">${plural(list.length, 'appearance')}</span></div>${list.slice(0, V.more.o || PAGE).map((s) => sightRow(s, '', ` · score ${(s.f.score / 100).toFixed(2)}`)).join('')}${more('o', list.length)}`; }
-      h += `<p class="hint vz-note">These are leads, not identifications. Look-alikes, bad light and turned heads cause wrong and missed matches, and object names can be wrong. The object finder has no category for firearms, Tasers, badges, drugs or paperwork, so “not listed” never means “not there”. Check the original video before relying on anything here.</p>`;
+      if (V.open && V.open.cls) { const list = objects(V.open.cls); h += `<div class="row vz-sub">${hopBar}<span class="hint">${plural(list.length, 'appearance')}</span></div>${list.slice(0, V.more.o || PAGE).map((s) => sightRow(s, '', `, score ${(s.f.score / 100).toFixed(2)}`)).join('')}${more('o', list.length)}`; }
+      h += `<div class="vz-end"></div><p class="vz-note"><b>These are leads, not identifications.</b> Look-alikes, bad light and turned heads cause wrong and missed matches, and object names can be wrong. The object finder has no category for firearms, Tasers, badges, drugs or paperwork, so “not listed” never means “not there”. Check the original video before relying on anything here.</p>`;
     }
     p.innerHTML = h + '</div>';
     wire(p);
@@ -317,7 +320,7 @@
       const who = t.cls === 'person' && !shownBodies.has(t.id) ? S.bodies.get(`${slot}:${t.id}`) : null, named = who && !who.off && who.id;
       if (!(V.show === 'all' || (V.show === 'faces' && named) || (V.show === 'selected' && ((named && who.id === o.person) || o.cls === t.cls)))) continue;
       const at = M.boxAt(t.b, k); if (!at) continue;
-      out.push({ key: `${slot}:o${t.id}`, at, color: named ? (person(who.id) || {}).color : '#f1df76', text: named ? `${nameOf(who.id)}? (face not visible)` : t.cls, dashed: !!named });
+      out.push({ key: `${slot}:o${t.id}`, at, text: named ? `${nameOf(who.id)}? (face not visible)` : t.cls, dashed: !!named });
     }
     return out;
   }
@@ -343,7 +346,7 @@
         let d = z.items.get(b.key);
         if (!d) { d = document.createElement(b.face ? 'button' : 'div'); d.append(document.createElement('span')); d.dataset.key = b.key; if (b.face) d.title = 'Click to see or name this person'; z.items.set(b.key, d); z.el.append(d); }
         d.className = `vz-box${b.face ? ' face' : ''}${b.dashed ? ' maybe' : ''}`;
-        d.style.cssText = `--sp:${b.color || GREY};left:${x0 + (b.at[0] / 1000) * w}px;top:${y0 + (b.at[1] / 1000) * h}px;width:${(b.at[2] / 1000) * w}px;height:${(b.at[3] / 1000) * h}px`;
+        d.style.cssText = `left:${x0 + (b.at[0] / 1000) * w}px;top:${y0 + (b.at[1] / 1000) * h}px;width:${(b.at[2] / 1000) * w}px;height:${(b.at[3] / 1000) * h}px`;
         if (d.firstChild.textContent !== b.text) d.firstChild.textContent = b.text;
       }
       for (const [k, d] of z.items) if (!keep.has(k)) { d.remove(); z.items.delete(k); }

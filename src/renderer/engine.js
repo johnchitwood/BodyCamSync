@@ -115,7 +115,7 @@
       if (!track || !track.url) { c.audio = null; return; }
       const a = new Audio();
       a.preload = 'auto';
-      // the filtered copy is only ever used while the reviewer has asked for it (Analysis tab, Listening)
+      // the filtered copy is only ever used while the reviewer has asked for it (Advanced, Listening)
       c.filtered = !!(this.clearer && track.clearUrl);
       a.src = c.filtered ? track.clearUrl : track.url;
       a.preservesPitch = true;

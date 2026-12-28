@@ -23,7 +23,7 @@ try {
   ok('ffmpeg runs', /ffmpeg version/.test(execFileSync(media.FFMPEG, ['-version']).toString()));
   ok('ffprobe runs', /ffprobe version/.test(execFileSync(media.FFPROBE, ['-version']).toString()));
 
-  // Analysis tab logic (gaps, key moments, listening filter)
+  // Analysis logic (gaps, key moments, listening filter)
   try { execFileSync(process.execPath, [path.join(__dirname, 'check-analysis.js')], { stdio: 'pipe' }); ok('analysis checks', true); }
   catch (e) { ok('analysis checks', false, String(e.stdout || e.message).split('\n').filter((x) => /^FAIL/.test(x)).join('; ')); }
 

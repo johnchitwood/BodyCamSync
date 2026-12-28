@@ -11,54 +11,50 @@
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-  // Each camera is an exhibit tab: a letter (A, B, C…) on a muted marker colour. Letters can be cited in court.
-  // `tab` colours carry white letters on paper and navy; `tint` is the lighter version used for waveforms on navy.
-  const COLORS = ['#3f6fa3', '#9a6a0f', '#2f7f7a', '#8a4f8f', '#a5562b', '#5e7a2e', '#b0557a', '#6c6a8c'];
-  const mixHex = (hex, t) => { const n = parseInt(hex.slice(1), 16); const m = (v) => Math.round(v + (255 - v) * t); return '#' + [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => m(v).toString(16).padStart(2, '0')).join(''); };
+  // On screen a camera goes by its name. In saved documents it also has a letter (A, B, C…), short enough to cite;
+  // Advanced, Cameras shows which letter is whose.
   const letterOf = (i) => (i < 26 ? String.fromCharCode(65 + i) : String(i + 1));
-  const ctab = (c, sm) => (c ? `<span class="ctab${sm ? ' sm' : ''}" style="--cam:${c.color}">${c.letter}</span>` : '');
   const KIND = { incar: 'In-car', bwc: 'Body cam', other: '' };
 
   const S = {
     project: null, engine: new Engine(), timeline: null, cams: [],
-    mode: 'grid', tab: 'cameras', syncSel: null,
+    mode: 'focus', tab: 'transcript', syncSel: null,
     proxy: {}, hash: { running: false, overall: 0, files: {} }, bench: null, useProxies: false,
   };
 
   // ---------- helpers ----------
   const bytes = (n) => (n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(0) + ' MB' : Math.round(n / 1e3) + ' KB');
   const hms = (t, ms = false) => {
-    t = Math.max(0, t);
+    t = Math.max(0, t) + 1e-6; // sync leaves times like 37.9999999, which are 38
     const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = Math.floor(t % 60);
     const base = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
     return ms ? base + '.' + String(Math.floor((t % 1) * 1000)).padStart(3, '0') : base;
   };
-  const signed = (t) => (t >= 0 ? '+' : '−') + hms(Math.abs(t), true);
 
   const signedMs = (s) => `${s > 0 ? '+' : '−'}${Math.abs(s * 1000).toFixed(1)} ms`;
 
-  let toastTimer = 0, toastHide = 0;
-  function hideToast() {
-    const el = $('#toast'); clearTimeout(toastTimer);
+  // Notices stack, newest at the bottom, so one never covers another. The same words again replace the earlier notice.
+  function hideToast(el) {
     el.classList.add('leaving');
-    toastHide = setTimeout(() => { el.hidden = true; el.classList.remove('leaving'); }, 180);
+    setTimeout(() => el.remove(), 180);
   }
+  const clearToasts = () => { $('#toasts').textContent = ''; };
   // action: { label, fn } adds a button (e.g. Undo). Pressing its × dismisses it; it also fades on its own.
   function toast(msg, ms = 4200, action) {
-    const el = $('#toast');
-    clearTimeout(toastTimer); clearTimeout(toastHide);
-    el.classList.remove('leaving');
-    el.textContent = '';
+    const box = $('#toasts'), el = document.createElement('div');
+    el.className = 'toast';
+    for (const old of [...box.children]) if ($('.toast-msg', old).textContent === msg) old.remove();
+    while (box.children.length >= 4) box.firstChild.remove();
     const t = document.createElement('span'); t.className = 'toast-msg'; t.textContent = msg; el.append(t);
     if (action) {
       const b = document.createElement('button'); b.className = 'toast-act'; b.textContent = action.label;
-      b.onclick = () => { hideToast(); action.fn(); };
+      b.onclick = () => { hideToast(el); action.fn(); };
       el.append(b);
     }
-    const x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'Dismiss'); x.textContent = '×'; x.onclick = hideToast;
+    const x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'Dismiss'); x.textContent = '×'; x.onclick = () => hideToast(el);
     el.append(x);
-    el.hidden = false;
-    toastTimer = setTimeout(hideToast, ms);
+    box.append(el);
+    setTimeout(() => hideToast(el), ms);
   }
   const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
   const throttle = (fn, ms) => { let t = 0, pend = false; return (...a) => { if (t) { pend = true; return; } fn(...a); t = setTimeout(() => { t = 0; if (pend) { pend = false; fn(...a); } }, ms); }; };
@@ -68,6 +64,12 @@
     const sep = p.includes('\\') && !p.includes('/') ? '\\' : '/';
     const parts = String(p).split(/[\\/]/).filter(Boolean);
     return parts.length > 4 ? '…' + sep + parts.slice(-3).join(sep) : p;
+  };
+  // "Today", "Yesterday", or a date (with the year only when it is not this one)
+  const dayName = (at) => {
+    if (!at) return '';
+    const d = new Date(at), now = new Date(), days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 864e5);
+    return days <= 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString([], { month: 'long', day: 'numeric', ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
   };
   const IS_MAC = bcs.platform === 'darwin';
   document.documentElement.dataset.platform = bcs.platform;
@@ -92,7 +94,7 @@
     const title = $('#tb-title'); const actions = $('#tb-actions');
     actions.innerHTML = '';
     if (v === 'workspace' && S.project) {
-      title.innerHTML = `<b>${esc(S.project.name)}</b> &nbsp;·&nbsp; ${S.cams.length} camera${S.cams.length === 1 ? '' : 's'}`;
+      title.textContent = S.project.name;
       const st = document.createElement('span');
       st.className = 'tb-status'; st.id = 'tb-status'; st.hidden = true;
       const b = document.createElement('button');
@@ -101,21 +103,21 @@
       const bf = document.createElement('button');
       bf.className = 'btn small ghost'; bf.textContent = 'Open files…';
       bf.onclick = chooseFiles;
-      const ba = document.createElement('button');
-      ba.className = 'btn small'; ba.id = 'tb-add'; ba.innerHTML = `${I.plus(12)} Add videos…`;
-      ba.title = 'Add more videos to this case, from any folder. You can also drop them on this window.';
-      ba.onclick = () => addVideos();
-      const miss = (S.project.skipped || []).length;
-      if (miss) {
+      const all = document.createElement('button');
+      all.className = 'btn small ghost'; all.id = 'tb-home'; all.textContent = 'All cases';
+      all.title = 'Leave this case and go back to the start screen. Your work is saved.';
+      all.onclick = goHome;
+      const miss = (S.project.skipped || []).length, unheard = unheardTracks(S.project).length, left = miss + unheard;
+      if (left) {
         const w = document.createElement('button');
-        w.className = 'btn small warn-btn'; w.id = 'tb-skipped'; w.textContent = `${miss} item${miss === 1 ? '' : 's'} not opened`;
-        w.title = 'Some items in this folder could not be opened. Click to see which.';
-        w.onclick = () => selectTab('files');
+        w.className = 'btn small warn-btn'; w.id = 'tb-skipped'; w.textContent = !miss ? `${unheard} sound track${unheard === 1 ? '' : 's'} not readable` : `${left} item${left === 1 ? '' : 's'} ${unheard ? 'left out' : 'not opened'}`;
+        w.title = [miss && `${miss} item${miss === 1 ? '' : 's'} could not be opened.`, unheard && `${unheard} sound track${unheard === 1 ? '' : 's'} could not be read, so what ${unheard === 1 ? 'that microphone' : 'those microphones'} heard is missing here.`, 'Click to see which.'].filter(Boolean).join(' ');
+        w.onclick = () => { $$('.toast').filter((n) => !$('.toast-act', n)).forEach(hideToast); selectTab('files'); }; // notices would cover the list; one with an Undo stays
         actions.append(w);
       }
-      actions.append(st, ba, bf, b);
+      actions.append(st, all, bf, b);
       updateStatus();
-    } else title.textContent = '';
+    } else title.textContent = bcs.test ? 'BodyCamSync Test' : 'BodyCamSync';
   }
 
   // Local copies being made now, measured in seconds of footage so long and short recordings count fairly.
@@ -133,7 +135,7 @@
     const el = $('#tb-status'); if (!el) return;
     if (!proxiesBusy()) { el.hidden = true; el.innerHTML = ''; return; }
     el.hidden = false;
-    if (!el.firstChild) el.innerHTML = '<span class="spin"></span><span data-prog="proxy">Preparing local copies · <span class="prog-pct"></span> · <span class="tb-elapsed"><span class="prog-elapsed"></span> elapsed · </span><span class="prog-left"></span></span>';
+    if (!el.firstChild) el.innerHTML = '<span class="spin"></span><span data-prog="proxy">Preparing local copies, <span class="prog-pct"></span><span class="tb-elapsed">, <span class="prog-elapsed"></span> elapsed</span>, <span class="prog-left"></span></span>';
     P.refresh('proxy');
     el.title = 'Smaller copies are being made on this computer so seeking is instant. Your originals are not changed.';
   }
@@ -146,13 +148,13 @@
   async function loadRecents() {
     const list = await bcs.invoke('recents:list');
     const box = $('#recents'); const el = $('#recents-list');
-    box.hidden = !list.length;
+    box.hidden = !list.length; $('#welcome').classList.toggle('alone', !list.length);
     el.innerHTML = '';
     for (const r of list) {
       const row = document.createElement('div'); row.className = 'recent-row';
       const b = document.createElement('button');
       b.className = 'recent'; b.disabled = !r.exists;
-      b.innerHTML = `<span style="color:var(--text-3)">${I.folder(18)}</span><span class="r-main"><div class="r-name">${esc(r.name)}</div><div class="r-path" title="${esc(r.folder)}">${esc(shortPath(r.folder))}</div></span><span class="r-meta">${r.cameras} camera${r.cameras === 1 ? '' : 's'} · ${bytes(r.cacheBytes || 0)} on this computer</span>`;
+      b.innerHTML = `<span class="r-name">${esc(r.name)}</span><span class="r-meta">${esc(dayName(r.updatedAt))}</span><span class="r-path" title="${esc(r.folder)}">${r.exists ? '' : 'Not found: '}${esc(shortPath(r.folder))}</span><span class="r-meta">${r.cameras} camera${r.cameras === 1 ? '' : 's'}</span>`;
       b.onclick = () => openFolder(r.selection || r.folder);
       row.append(b);
       if (!r.exists) {
@@ -168,7 +170,7 @@
       }
       if ((r.proxyBytes || 0) > 2e8) {
         const f = document.createElement('button');
-        f.className = 'btn small'; f.textContent = `Free up ${bytes(r.proxyBytes)}`;
+        f.className = 'btn ghost'; f.textContent = `Free up ${bytes(r.proxyBytes)}`;
         f.title = 'Removes the local video copies for this case. Your original files are not touched, and the copies can be rebuilt later.';
         f.onclick = () => {
           const box = document.createElement('span'); box.className = 'inline-confirm';
@@ -186,13 +188,13 @@
     const total = list.reduce((a, r) => a + (r.cacheBytes || 0), 0);
     const { free } = await bcs.invoke('disk:free');
     const note = document.createElement('div');
-    note.className = 'hint'; note.style.margin = '12px 0 0';
-    note.textContent = `Caches for these cases use ${bytes(total)} on this computer. ${bytes(free)} free.`;
+    note.className = 'hint recents-note';
+    note.textContent = `The app’s own copies for these cases use ${bytes(total)} on this computer. ${bytes(free)} free.`;
     el.append(note);
     S.recentList = list; S.freeDisk = free;
     const reclaim = list.reduce((a, r) => a + (r.proxyBytes || 0) + (r.shrinkBytes || 0), 0);
     const fb = $('#free-btn');
-    if (fb) { fb.textContent = reclaim > 2e8 ? `Free up space · ${bytes(reclaim)}` : 'Free up space…'; fb.onclick = () => { S.freeOpen = !S.freeOpen; renderFreePanel(); }; }
+    if (fb) { fb.textContent = reclaim > 2e8 ? `Free up ${bytes(reclaim)}` : 'Free up space'; fb.onclick = () => { S.freeOpen = !S.freeOpen; renderFreePanel(); }; }
     renderFreePanel();
   }
 
@@ -292,16 +294,13 @@
     const r = await bcs.invoke(channel, id);
     if (!r.ok) { toast(r.error, 9000); return; }
     if (r.file) toast('Backup saved. It holds transcripts, corrections, names, notes, report marks, analysis and sync adjustments, but no video.', 7000);
-    if (r.restored) { S.engine.pause(); await openFolder(S.project.selection || S.project.folder); toast('Backup restored'); }
+    if (r.restored) { S.engine.pause(); if (await openFolder(S.project.selection || S.project.folder)) toast('Backup restored'); }
   }
 
   function initWelcome() {
-    $('#drop-icon').innerHTML = I.folderLarge(30);
-    $('#assure-icon').innerHTML = I.shield(15);
     const drop = $('#drop');
-    drop.onclick = chooseFolder;
-    drop.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); chooseFolder(); } };
-    const pf = $('#pick-files'); if (pf) pf.onclick = (e) => { e.stopPropagation(); chooseFiles(); };
+    $('#pick-folder').onclick = chooseFolder;
+    $('#pick-files').onclick = chooseFiles;
     ['dragenter', 'dragover'].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); if ($('#app').dataset.view === 'welcome') drop.classList.add('over'); }));
     ['dragleave', 'drop'].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); if (ev === 'dragleave' && e.relatedTarget) return; drop.classList.remove('over'); }));
     document.addEventListener('drop', (e) => {
@@ -316,7 +315,7 @@
     $('#search-all').onclick = () => window.BCS.searchAll.open();
     bcs.on('menu:open', chooseFolder);
     bcs.on('cases:copied', () => { if ($('#app').dataset.view === 'welcome') loadRecents(); });
-    if (bcs.test) { document.title = 'BodyCamSync Test'; $('.wordmark').textContent = 'BodyCamSync Test'; $('#tb-test').hidden = false; }
+    if (bcs.test) { document.title = 'BodyCamSync Test'; $('#tb-test').hidden = false; }
     bcs.on('menu:openFiles', chooseFiles);
     bcs.on('menu:addVideos', () => addVideos());
     bcs.on('menu:backup', () => caseFile('case:backup'));
@@ -336,7 +335,7 @@
     const idx = STEP_ORDER.indexOf(phase);
     const meter = S.analysis;
     meter.update(m);
-    const detail = [phase === 'audio' || phase === 'sync' ? `${Math.floor(m.part * 100)}%` : '', m.detail].filter(Boolean).join(' · ');
+    const detail = [phase === 'audio' || phase === 'sync' ? `${Math.floor(m.part * 100)}%` : '', m.detail].filter(Boolean).join(', ');
     const took = (step) => (meter.took[step] >= 1 ? `Done in ${P.clock(meter.took[step])}` : 'Done');
     $$('.step').forEach((el) => {
       const i = STEP_ORDER.indexOf(el.dataset.step);
@@ -348,18 +347,23 @@
     P.refresh('analysis');
   }
 
-  async function openFolder(folder, opts = {}) {
-    if (S.compacting) { toast('Audio copies are being shrunk. Let it finish, or stop it first.', 5000); return; }
-    await TX().flush(); // save the last edit to the open case before leaving it
-    const name = Array.isArray(folder) ? `${folder.length} selected files` : folder.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ');
-    const r = await prepare(name, () => bcs.invoke('project:open', folder, opts), () => { setView('welcome'); loadRecents(); });
-    if (r) enterWorkspace(r.project);
-  }
+  let opening = 0;        // counts openings: only the newest one may change the screen
+  let backTo = 'welcome'; // where Cancel leads
+  const saveWork = async () => { await TX().flush(); await RP().flush(); await NT().flush(); };
 
-  // Show the progress screen while `run` works. Returns its result, or null after showing why it failed.
-  async function prepare(name, run, back) {
-    $('#proc-name').textContent = name;
+  // Resolves to true once the case is on screen, or false if that failed, was cancelled, or another case was chosen instead.
+  async function openFolder(folder, opts = {}) {
+    if (S.compacting) { toast('Audio copies are being shrunk. Let it finish, or stop it first.', 5000); return false; }
+    const mine = ++opening, view = $('#app').dataset.view, list = (x) => JSON.stringify([].concat(x));
+    // Cancel goes back to the case on screen, unless that case itself is being prepared again.
+    if (view !== 'processing') backTo = view;
+    if (opts.force || (S.project && list(folder) === list(S.project.selection || S.project.folder))) backTo = 'welcome';
+    S.engine.pause();
+    await saveWork(); // save the last edit to the open case before leaving it
+    if (mine !== opening) return false;
+    $('#proc-name').textContent = Array.isArray(folder) ? `${folder.length} selected files` : folder.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ');
     $('#proc-error').hidden = true; $('#proc-back').hidden = true;
+    $('#proc-cancel').hidden = false; $('#proc-cancel').disabled = false; $('#proc-cancel').textContent = 'Cancel';
     $$('.step').forEach((el) => { el.classList.remove('active', 'done'); $('.step-detail', el).textContent = ''; });
     S.analysis = P.start('analysis', new P.AnalysisMeter({ rates: loadRates(), onLearn: saveRates }));
     $('#proc-progress').hidden = false;
@@ -368,58 +372,41 @@
     const off = bcs.on('analysis:progress', setStep);
     const r = await run();
     off();
+    if (mine !== opening) return false; // another case was chosen meanwhile, and the screen is about that one
     P.stop('analysis');
+    $('#proc-cancel').hidden = true;
+    if (r.cancelled) { if (r.adopted && S.project && r.adopted === S.project.id) backTo = 'welcome'; goBack(); return false; }
     if (!r.ok) {
       $('#proc-progress').hidden = true;
       $('#proc-error').hidden = false; $('#proc-error').textContent = r.error;
-      $('#proc-back').hidden = false; $('#proc-back').onclick = back;
-      return null;
+      $('#proc-back').hidden = false; $('#proc-back').onclick = goBack;
+      return false;
     }
-    return r;
+    enterWorkspace(r.project);
+    return true;
   }
 
-  // Add videos to the open case. Cameras already there keep their letters, positions and all work on them.
-  async function addVideos(paths) {
-    if ($('#app').dataset.view !== 'workspace' || !S.project) { toast('Open a case first, then add videos to it.'); return; }
-    if (S.compacting) { toast('Audio copies are being shrunk. Let it finish, or stop it first.', 5000); return; }
-    const list = paths || await bcs.invoke('dialog:openFiles', true);
-    if (!list || !list.length) return;
-    const back = await leaveWorkspace();
-    const r = await prepare(`Adding videos to ${S.project.name}`, () => bcs.invoke('case:add', S.project.id, list), () => setView('workspace'));
-    if (!r) return;
-    const names = (a) => a.slice(0, 3).join(', ') + (a.length > 3 ? `, and ${a.length - 3} more` : '');
-    const notes = [];
-    const left = [...r.leftOut.map((x) => x.name), ...(r.project ? r.project.addResult.notAdded.map((x) => x.name) : [])];
-    if (r.already.length) notes.push(`Already in this case: ${names(r.already)}.`);
-    if (left.length) notes.push(`Could not be opened, so not added: ${names(left)}.`);
-    if (!r.project) { setView('workspace'); toast(notes.join(' ') || 'No videos were found to add.', 9000); return; }
-    enterWorkspace(r.project, { notes });
-    back();
+  function cancelOpening() {
+    $('#proc-cancel').disabled = true; $('#proc-cancel').textContent = 'Stopping…';
+    bcs.invoke('project:cancelOpen');
   }
-  // Before the open case is prepared again: save what is pending, and remember the moment on screen.
-  async function leaveWorkspace() {
-    S.engine.pause();
-    await TX().flush(); await RP().flush(); await writePrefs();
-    const id = S.engine.activeId, was = S.cams.find((c) => c.id === id), local = was ? S.engine.T - was.start : 0;
-    return () => { const c = S.cams.find((x) => x.id === id); if (c) S.engine.seek(Math.max(0, c.start + local), { precise: true }); };
+  function goBack() {
+    if (backTo !== 'workspace' || !S.project) { goHome(); return; }
+    setView('workspace'); S.timeline.resize();
   }
-  async function removeAdded(file) {
-    const back = await leaveWorkspace();
-    await bcs.invoke('case:removeAdded', S.project.id, file);
-    await openFolder(S.project.selection || S.project.folder);
-    back();
-  }
-  // What to tell the reviewer about videos that were just added.
-  const fmtDelta = (s) => (s < 60 ? `${Math.round(s * 10) / 10} seconds` : hms(Math.round(s)));
-  function addedNotes({ files, cameras, moved }) {
-    const cams = cameras.map((id) => S.cams.find((c) => c.id === id)).filter(Boolean), out = [];
-    if (!files) return out;
-    const which = (l) => l.map((c) => `${c.letter} (${c.shortLabel})`).join(', ');
-    out.push(`Added ${files} video${files === 1 ? '' : 's'}: Camera ${which(cams)}.`);
-    const unsure = cams.filter((c) => ['estimate', 'weak', 'moderate'].includes((c.group.syncQuality || {}).level));
-    if (unsure.length) out.push(`Check the position of ${which(unsure)} in the Sync tab: the sound did not give a sure match.`);
-    if (moved > 0.0005) out.push(`The timeline now starts ${fmtDelta(moved)} earlier, so elapsed times are later by that much. Notes and transcripts moved with their cameras.`);
-    return out;
+
+  // Leave the open case for the start screen. Work under way for it (transcript, local copies) goes on.
+  async function goHome() {
+    const mine = ++opening;
+    const busy = S.project && TX().TR.running ? S.project.name : '';
+    await saveWork();
+    if (mine !== opening) return; // another case was chosen meanwhile
+    S.engine.dispose();
+    S.project = null; S.cams = [];
+    TX().reset(); NT().reset(); clearToasts();
+    setView('welcome');
+    loadRecents();
+    if (busy) toast(`The transcript for “${busy}” is still being made. Open the case again to see it.`, 7000);
   }
 
   // ---------- workspace ----------
@@ -456,7 +443,7 @@
       const track = usable.find((t) => t.index === (prefs.track && prefs.track[g.id])) || usable[0] || null;
       const last = g.officer ? g.officer.split(' ').slice(-1)[0] : '';
       return {
-        id: g.id, group: g, color: COLORS[i % COLORS.length], tint: mixHex(COLORS[i % COLORS.length], 0.5), letter: letterOf(i),
+        id: g.id, group: g, letter: letterOf(i),
         label: g.label, shortLabel: [last, (KIND[g.kind] || '').toLowerCase()].filter(Boolean).join(' ') || shorts.get(g.id) || g.files[0].name,
         start: g.start + ((project.nudges || {})[g.id] || 0),
         duration: file.duration, file, angle, track,
@@ -475,11 +462,14 @@
   };
   const savePrefs = debounce(writePrefs, 400);
 
-  function enterWorkspace(project, extra = {}) {
-    S.project = project;
+  function enterWorkspace(project) {
+    clearToasts(); // they were about the case before
+    if (S.projectId !== project.id) { S.hash = { running: false, overall: 0, files: {} }; P.stop('hash'); }
+    S.project = project; S.projectId = project.id;
+    P.stop('proxy');
     S.cams = buildCams(project);
     const prefs = project.prefs || {};
-    S.mode = prefs.mode || 'grid';
+    S.mode = prefs.mode || 'focus';
     S.useProxies = prefs.proxies !== false;
     S.autoProxies = prefs.autoProxies !== false;
     // Captions are off unless the reviewer turned them on for this case.
@@ -490,32 +480,36 @@
     S.proxy = {};
     S.engine.useProxies = S.useProxies;
     S.engine.load(S.cams);
-    const active = S.cams.find((c) => c.id === prefs.active && c.visible) || S.cams.find((c) => c.visible) || S.cams[0];
+    // Start at the first moment a camera on screen has footage, listening to one that was recording then.
+    const shown = S.cams.some((c) => c.visible) ? S.cams.filter((c) => c.visible) : S.cams;
+    const T0 = Math.max(0, Math.min(...shown.map((c) => c.start)));
+    const there = shown.filter((c) => S.engine.covers(c, T0));
+    const active = there.find((c) => c.id === prefs.active) || there.find((c) => c.track) || there[0] || shown[0];
     S.engine.setActive(active.id, { instant: true });
     S.syncSel = active.id;
-    // start at the first moment any camera has footage and sound
     buildStage();
     setView('workspace');
     if (!S.timeline) S.timeline = new Timeline($('#timeline'), S.engine, { onSelect: selectCam });
     S.timeline.resize();
     S.timeline.setCams(S.cams);
+    fitTimeline();
     layoutStage();
     selectTab(S.tab);
     updateTransport();
     window.BCS.findings.open();
-    S.engine.seek(0);
+    S.engine.seek(T0);
     loadRecents();
     updateTags();
     S.engine.on('source', updateTags);
     const add = project.addResult;
     const notes = [...(add ? addedNotes(add) : []), ...(extra.notes || [])];
     const miss = project.skipped || [];
-    if (miss.length && !add) notes.push(`${miss.length} item${miss.length === 1 ? ' was' : 's were'} not opened: ${miss.slice(0, 3).map((x) => x.name).join(', ')}${miss.length > 3 ? ', …' : ''}. See the Files tab.`);
+    if (miss.length) notes.push(`${miss.length} item${miss.length === 1 ? ' was' : 's were'} not opened: ${miss.slice(0, 3).map((x) => x.name).join(', ')}${miss.length > 3 ? ', …' : ''}. Listed under Advanced, Files.`);
     const redo = (project.droppedNudges || []).map((d) => { const c = S.cams.find((x) => x.id === d.id); return c ? `${c.shortLabel} (${signedMs(d.seconds)})` : ''; }).filter(Boolean);
     if (redo.length) notes.push(`The new sync placed these cameras differently, so their manual adjustment was removed: ${redo.join(', ')}.`);
-    const unheard = skippedAudioNote(add ? project.groups.filter((g) => add.cameras.includes(g.id)) : project.groups);
-    if (unheard) notes.push(unheard);
+    const unheard = skippedAudioNote(project);
     if (notes.length) toast(notes.join(' '), 15000);
+    if (unheard) toast(unheard, 15000);
     TX().reset();
     CC().reset();
     NT().reset(); S.timeline.setNotes([]); S.timeline.setRange(null, null); S.timeline.setClock(null);
@@ -527,7 +521,7 @@
     if (!S._trWired) { S._trWired = true; S.engine.on('time', throttle(() => TX().markNow(false), 250)); }
     // Make local copies in the background (they make seeking instant), and measure seek speed meanwhile.
     if (S.autoProxies) setTimeout(() => { if (S.project === project) maybeAutoProxies(); }, 2500);
-    setTimeout(autoBenchmark, 1800);
+    setTimeout(() => { if (S.project === project) autoBenchmark(); }, 1800);
   }
 
   // ---- stage -----------------------------------------------------------
@@ -536,15 +530,15 @@
     stage.innerHTML = '';
     for (const c of S.cams) {
       const t = document.createElement('div');
-      t.className = 'tile'; t.dataset.cam = c.id; t.style.setProperty('--cam', c.color);
+      t.className = 'tile'; t.dataset.cam = c.id;
       // Labels sit in a caption bar below the picture so they never cover burned-in footage metadata.
       const view = document.createElement('div'); view.className = 'tile-view';
       view.append(c.video);
       const empty = document.createElement('div'); empty.className = 'tile-empty';
-      empty.innerHTML = `<b>No footage at this moment</b><span class="mono t-empty"></span>`;
+      empty.innerHTML = `<b>No footage at this moment</b><span class="t-empty"></span>`;
       view.append(empty);
       const cap = document.createElement('div'); cap.className = 'tile-cap';
-      cap.innerHTML = `<span class="cap-l">${ctab(c)}<span class="t-label">${esc(c.shortLabel)}</span><span class="tag t-tag" hidden title="This picture is a smaller copy kept on this computer. The original file is unchanged."></span><span class="tag t-filtered" hidden title="You are hearing a filtered listening copy, not the original sound. Change it in the Analysis tab, Listening.">Filtered sound</span></span><span class="cap-r"><span class="mono t-time"></span><span class="spk">${I.speaker(13)}</span></span>`;
+      cap.innerHTML = `<span class="cap-l"><span class="t-label">${esc(c.shortLabel)}</span><span class="spk">${I.speaker(16)}<i>Sound on</i></span><span class="tag t-tag" hidden title="This picture is a smaller copy kept on this computer. The original file is unchanged."></span><span class="tag t-filtered" hidden title="You are hearing a filtered listening copy, not the original sound. Change it under Advanced, Listening.">Filtered sound</span></span><span class="t-time"></span>`;
       t.append(view, cap);
       t.addEventListener('click', () => selectCam(c.id));
       t.addEventListener('dblclick', () => { selectCam(c.id); setMode(S.mode === 'grid' ? 'focus' : 'grid'); });
@@ -566,15 +560,19 @@
     if (S.mode === 'focus' && n > 1) {
       const main = vis.find((c) => c.id === S.engine.activeId) || vis[0];
       const rest = vis.filter((c) => c !== main);
-      stage.style.gridTemplateRows = 'minmax(0, 1fr) 118px';
-      stage.style.gridTemplateColumns = `repeat(${rest.length}, minmax(0, 208px)) minmax(0, 1fr)`;
+      // three to a row fill the width under the large picture; more than three share it, and one or two keep that size
+      const k = Math.max(3, rest.length), wide = (stage.clientWidth - 28 - 12 * (k - 1)) / k;
+      stage.style.gridTemplateRows = `minmax(0, 1fr) min(${Math.round(wide * 9 / 16) + 28}px, 34%)`;
+      stage.style.gridTemplateColumns = `repeat(${k}, minmax(0, 1fr))`;
       main.tile.classList.add('main'); main.tile.style.gridColumn = '1 / -1'; main.tile.style.gridRow = '1';
       rest.forEach((c, i) => { c.tile.style.gridColumn = `${i + 1}`; c.tile.style.gridRow = '2'; });
     } else {
-      const cols = n <= 1 ? 1 : n <= 4 ? 2 : n <= 6 ? 3 : 4;
+      const cols = n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4;
       const rows = Math.ceil(n / cols);
       stage.style.gridTemplateColumns = `repeat(${cols * 2}, minmax(0, 1fr))`;
-      stage.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+      // each row is as tall as a 16:9 picture and its caption, so the name sits right under the picture
+      const wide = (stage.clientWidth - 28 - 12 * (cols - 1)) / cols, tall = Math.max(60, Math.min(Math.round(wide * 9 / 16) + 28, Math.floor((stage.clientHeight - 14) / rows)));
+      stage.style.gridTemplateRows = `repeat(${rows}, ${tall}px)`;
       vis.forEach((c, i) => {
         const r = Math.floor(i / cols);
         const inRow = Math.min(cols, n - r * cols);
@@ -628,15 +626,16 @@
 
   // ---- transport ---------------------------------------------------------
   function updateTransport() {
-    $('#btn-play').innerHTML = S.engine.playing ? I.pause(18) : I.play(18);
-    $('#btn-back').innerHTML = I.frameBack(16);
-    $('#btn-fwd').innerHTML = I.frameFwd(16);
-    $$('#mode-seg button').forEach((b) => { b.innerHTML = b.dataset.mode === 'grid' ? I.grid(15) : I.focus(15); b.classList.toggle('on', b.dataset.mode === S.mode); });
+    $('#btn-play').innerHTML = S.engine.playing ? I.pause(20) : I.play(20);
+    $('#btn-back').innerHTML = I.frameBack(18);
+    $('#btn-fwd').innerHTML = I.frameFwd(18);
+    $$('#mode-seg button').forEach((b) => { b.innerHTML = b.dataset.mode === 'grid' ? I.grid(18) : I.focus(18); const on = b.dataset.mode === S.mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
     const v = S.engine.volume;
-    $('#vol-icon').innerHTML = v === 0 ? I.mute(16) : v < 0.5 ? I.speakerLow(16) : I.speaker(16);
+    $('#vol-icon').innerHTML = v === 0 ? I.mute(18) : v < 0.5 ? I.speakerLow(18) : I.speaker(18);
+    $('#vol').style.setProperty('--fill', v * 100 + '%');
     const cc = $('#btn-cc');
     if (cc) {
-      cc.innerHTML = I.captions(16);
+      cc.innerHTML = I.captions(19);
       const on = S.captions && S.captions !== 'off';
       cc.classList.toggle('on', !!on);
       cc.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -647,31 +646,45 @@
   let lastText = '';
   function onTime() {
     const T = S.engine.T;
-    const tc = hms(T, true);
-    if (tc !== lastText) { $('#timecode').textContent = tc; lastText = tc; }
-    const tod = NT().clockText(T);
-    $('#timecode-sub').textContent = (tod ? tod + '  ·  ' : '') + 'of ' + hms(S.engine.duration);
+    // The large clock is the time of day once that is set for the case, and elapsed time until then.
+    // Thousandths show while paused, when the exact frame matters.
+    const tod = NT().clockText(T), at = fmtTime(T), ms = S.engine.playing ? '' : fmtTime(T, true).slice(-4), of = 'of ' + fmtTime(S.engine.duration);
+    const tc = [tod, at, ms, of].join();
+    if (tc !== lastText) {
+      lastText = tc;
+      $('#timecode').textContent = tod || at;
+      if (!tod && ms) { const s = document.createElement('small'); s.textContent = ms; $('#timecode').append(s); }
+      $('#timecode-sub').textContent = tod ? `${at}${ms} ${of}` : of;
+    }
     NT().onTime();
     for (const c of S.cams) {
       if (!c.visible || !c.tile) continue;
       const l = T - c.start;
       const cov = l >= 0 && l <= c.duration - 0.05;
       const timeEl = $('.t-time', c.tile);
-      if (timeEl) timeEl.textContent = cov ? hms(l) : '';
+      if (timeEl) timeEl.textContent = cov ? fmtTime(l) : '';
       c.tile.classList.toggle('out', !cov);
       if (!cov) { const e = $('.t-empty', c.tile); if (e) e.textContent = l < 0 ? `Starts in ${fmtTime(-l)}` : 'Recording ended'; }
     }
   }
 
+  // Someone moving through the controls with Tab expects Space and the arrow keys to work the control they are on.
+  // After a mouse click those keys belong to the video.
+  let tabbing = false;
+  document.addEventListener('keydown', (e) => { if (e.key === 'Tab') tabbing = true; }, true);
+  document.addEventListener('pointerdown', () => { tabbing = false; }, true);
+  const handBack = (el) => { if (!tabbing) el.blur(); };
+
   function initTransport() {
     $('#btn-play').onclick = () => S.engine.toggle();
     $('#btn-back').onclick = () => S.engine.step(-1);
     $('#btn-fwd').onclick = () => S.engine.step(1);
-    $('#speed').onchange = (e) => S.engine.setRate(parseFloat(e.target.value));
+    $('#speed').onchange = (e) => { S.engine.setRate(parseFloat(e.target.value)); handBack(e.target); };
     $('#vol').oninput = (e) => { S.engine.setVolume(parseFloat(e.target.value)); updateTransport(); };
+    $('#vol').onchange = (e) => handBack(e.target);
     $$('#mode-seg button').forEach((b) => { b.onclick = () => setMode(b.dataset.mode); });
     $('#btn-cc').onclick = toggleCaptions;
-    $('#btn-mark').innerHTML = I.bookmark(16);
+    $('#btn-mark').innerHTML = I.bookmark(17) + 'Mark';
     $('#btn-mark').onclick = () => NT().key('m');
     S.engine.on('time', onTime);
     S.engine.on('time', throttle(() => CC().update(), 90));
@@ -679,14 +692,15 @@
     S.engine.on('state', updateTransport);
     S.engine.on('active', () => { layoutStage(); renderPanel(); CC().update(); });
     S.engine.on('coverage', () => { onTime(); CC().update(); VZ().draw(true); });
-    window.addEventListener('resize', () => VZ().draw(true));
+    new ResizeObserver(() => { if (S.cams.length) { layoutStage(); VZ().draw(true); } }).observe($('#stage'));
 
     document.addEventListener('keydown', (e) => {
       if ($('#app').dataset.view !== 'workspace') return;
       const tag = (e.target.tagName || '').toLowerCase();
       if (tag === 'input' && e.target.type !== 'range') return;
-      if (tag === 'select') return;
+      if (tag === 'select' || tag === 'textarea') return;
       const k = e.key;
+      if (tabbing && (tag === 'input' ? /^(Arrow|Home$|End$|Page)/.test(k) : k === ' ' && e.target.closest('button, a, summary, [role=button]'))) return;
       const meta = e.metaKey || e.ctrlKey;
       if (meta && (k === 'f' || k === 'F')) { e.preventDefault(); selectTab('transcript'); setTimeout(() => { const q = $('#tr-q'); if (q) { q.focus(); q.select(); } }, 60); return; }
       if (k === ' ') { e.preventDefault(); S.engine.toggle(); }
@@ -700,24 +714,58 @@
       else if (k === 'g' || k === 'G') setMode(S.mode === 'grid' ? 'focus' : 'grid');
       else if (!meta && (k === 'c' || k === 'C')) toggleCaptions();
       else if (!meta && !e.altKey && /^[mio]$/i.test(k)) { e.preventDefault(); NT().key(k.toLowerCase()); }
-      else if (k === 'Tab') { e.preventDefault(); const vis = S.cams.filter((c) => c.visible); const i = vis.findIndex((c) => c.id === S.engine.activeId); selectCam(vis[(i + (e.shiftKey ? -1 : 1) + vis.length) % vis.length].id); }
       else if (!meta && /^[1-9]$/.test(k)) { const c = S.cams[parseInt(k, 10) - 1]; if (c) selectCam(c.id); }
     });
   }
 
   // ---------- side panel ----------
+  // Used less often while reviewing, so these eight share the Advanced menu. The first four are drawn by findings.js.
+  const ANALYSIS = ['gaps', 'moments', 'timer', 'listening'];
+  const ADVANCED = [...ANALYSIS, 'cameras', 'sync', 'playback', 'files'];
   function selectTab(t) {
+    if (t !== S.tab) $('#panel').scrollTop = 0;
     S.tab = t;
-    $('.workspace').dataset.tab = t; // the Report tab needs a wider panel
-    $$('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
+    closeAdvanced();
+    const adv = ADVANCED.includes(t);
+    $$('#tabs [data-tab]').forEach((b) => { b.classList.toggle('on', b.dataset.tab === t); if (b.dataset.tab === t) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    $('#tab-advanced').classList.toggle('on', adv);
     VZ().marks();
+    if (S.timeline) S.timeline.invalidate(); // timer events are drawn only while the Timer is open
     renderPanel();
+    if (t === 'transcript') { TX().TR.lastScroll = 0; TX().markNow(true); } // open at the line being spoken
+  }
+
+  // ---- the Advanced menu ----
+  function closeAdvanced(refocus) {
+    if ($('#adv-menu').hidden) return;
+    $('#adv-menu').hidden = true; $('#tab-advanced').setAttribute('aria-expanded', 'false');
+    if (refocus) $('#tab-advanced').focus();
+  }
+  function openAdvanced() {
+    $('#adv-menu').hidden = false; $('#tab-advanced').setAttribute('aria-expanded', 'true');
+    ($(`#adv-menu [data-tab="${S.tab}"]`) || $('#adv-menu [data-tab]')).focus();
+  }
+  function initAdvanced() {
+    const btn = $('#tab-advanced'), menu = $('#adv-menu'), items = $$('[data-tab]', menu), rows = items.length / 2;
+    $('#adv-chev').innerHTML = I.chevronDown(14); $('#adv-chev').style.display = 'inline-flex';
+    btn.onclick = () => { if (menu.hidden) openAdvanced(); else closeAdvanced(true); };
+    btn.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); openAdvanced(); } });
+    // The arrow keys move through the menu here, not through the video. Every other key waits until it is closed.
+    menu.addEventListener('keydown', (e) => {
+      const i = items.indexOf(document.activeElement), n = items.length;
+      const to = { ArrowDown: (i + 1) % n, ArrowUp: (i + n - 1) % n, ArrowRight: (i + rows) % n, ArrowLeft: (i + rows) % n, Home: 0, End: n - 1 }[e.key];
+      if (to != null) { e.preventDefault(); items[to].focus(); }
+      else if (e.key === 'Escape') { e.preventDefault(); closeAdvanced(true); }
+      else if (e.key === 'Tab') closeAdvanced(true);
+      e.stopPropagation();
+    });
+    document.addEventListener('pointerdown', (e) => { if (!menu.contains(e.target) && !btn.contains(e.target)) closeAdvanced(); }, true);
   }
 
   const renderPanel = throttle(() => {
     const p = $('#panel');
     if (!S.project) return;
-    if (S.tab === 'analysis') { window.BCS.findings.render(p); return; }
+    if (ANALYSIS.includes(S.tab)) { window.BCS.findings.render(p); return; }
     const scroll = p.scrollTop;
     ({ cameras: panelCameras, transcript: (el) => TX().panel(el), report: (el) => RP().panel(el), notes: (el) => NT().panel(el), find: (el) => VZ().panel(el), sync: panelSync, playback: panelPlayback, files: panelFiles }[S.tab])(p);
     p.scrollTop = scroll;
@@ -728,36 +776,37 @@
     return usable.length > 1 ? usable : [];
   }
 
+  const seg = (id, opts, cur) => `<span class="mini-seg" id="${id}">${opts.map(([v, t]) => `<button data-v="${v}" class="${cur === v ? 'on' : ''}" aria-pressed="${cur === v}">${t}</button>`).join('')}</span>`;
+  const advHead = (name, act = '') => `<div class="adv-head"><h2>${name}</h2>${act}</div>`;
+
   function panelCameras(p) {
-    let h = `<div class="section-label group-title">Cameras</div><div class="hint" style="margin-bottom:10px">Click a camera to hear it. Double-click a picture for a single view.</div>`;
+    let h = `${advHead('Cameras')}<p class="hint" style="padding:14px 0 12px">Click a camera to hear it. Double-click a picture for a single view. Saved documents call the cameras by letter.</p>`;
     S.cams.forEach((c, i) => {
       const active = c.id === S.engine.activeId;
       const f = c.file;
-      const sub = [c.group.officer ? c.group.unit : '', f.height ? `${f.height}p` : '', c.track ? c.track.friendly : 'no audio'].filter(Boolean).join(' · ');
-      h += `<div class="cam-row ${active ? 'active' : ''}" style="--cam:${c.color}" data-id="${c.id}">
-        ${ctab(c)}
-        <div class="cr-main" data-act="select" title="${esc(f.name)}"><div class="cr-name"><span class="cr-t">${esc(c.shortLabel)}</span>${active ? `<span style="color:${c.color};flex:none">${I.speaker(13)}</span>` : ''}</div><div class="cr-sub">${esc(sub)}</div></div>
-        <div class="cr-tools"><span class="mono" style="color:var(--text-3);margin-right:4px">${i + 1}</span><button class="icon-btn" data-act="vis" title="${c.visible ? 'Hide this camera' : 'Show this camera'}">${c.visible ? I.eye(16) : I.eyeOff(16)}</button></div>`;
+      const sub = [`Camera ${c.letter} in documents`, c.group.officer ? c.group.unit : '', f.height ? `${f.height}p` : '', c.track ? c.track.friendly : 'no audio'].filter(Boolean).join(', ');
+      h += `<div class="cam-row ${active ? 'active' : ''}" data-id="${c.id}"><b title="${i < 9 ? `Press ${i + 1} to hear this camera` : ''}">${i + 1}</b>
+        <button class="cr-main" data-act="select" title="${esc(f.name)}"><span class="cr-name"><span class="cr-t">${esc(c.shortLabel)}</span>${active ? I.speaker(18) : ''}</span></button>
+        <div class="cr-tools">${c.visible ? 'Shown' : 'Hidden'}<button class="icon-btn" data-act="vis" title="${c.visible ? 'Hide this camera' : 'Show this camera'}">${c.visible ? I.eye(19) : I.eyeOff(19)}</button></div>
+        <div class="cr-sub">${esc(sub)}</div>`;
       const opts = [];
       if (c.group.files.length > 1) {
-        opts.push(`<span class="opt-label">Angle</span><span class="mini-seg">${c.group.files.map((x) => `<button data-act="angle" data-v="${x.angle}" class="${x.angle === c.angle ? 'on' : ''}" title="${esc(x.name)}${x.derivative ? ' (re-encoded copy)' : ''} — ${x.width}×${x.height}">${x.angle}${x.derivative ? '*' : ''}</button>`).join('')}</span>`);
+        opts.push(`<span>Angle<span class="mini-seg">${c.group.files.map((x) => `<button data-act="angle" data-v="${x.angle}" class="${x.angle === c.angle ? 'on' : ''}" title="${esc(x.name)}${x.derivative ? ' (re-encoded copy)' : ''}, ${x.width} × ${x.height}">${x.angle}${x.derivative ? '*' : ''}</button>`).join('')}</span></span>`);
       }
       const to = trackOpts(c);
-      if (to.length) opts.push(`<span class="opt-label">Sound</span><span class="mini-seg">${to.map((t) => `<button data-act="track" data-v="${t.index}" class="${c.track && t.index === c.track.index ? 'on' : ''}">${esc(t.friendly)}</button>`).join('')}</span>`);
+      if (to.length) opts.push(`<span>Sound<span class="mini-seg">${to.map((t) => `<button data-act="track" data-v="${t.index}" class="${c.track && t.index === c.track.index ? 'on' : ''}">${esc(t.friendly)}</button>`).join('')}</span></span>`);
       if (opts.length) h += `<div class="cr-opts">${opts.join('')}</div>`;
       h += `</div>`;
     });
-    h += `<button class="btn small" id="cams-add" style="margin-top:12px">${I.plus(12)} Add videos…</button><div class="hint" style="margin-top:6px">From any folder. Or drop them on this window.</div>`;
-    h += `<div class="section-label group-title">Shortcuts</div><div class="keys">
-      <span class="kbd">Space</span><span>Play / pause</span>
-      <span class="kbd">← →</span><span>One frame back / forward</span>
-      <span class="kbd">${window.BCS_KEYS.shift} ← →</span><span>One second</span>
-      <span class="kbd">J  L</span><span>Ten seconds back / forward</span>
-      <span class="kbd">1 – 9</span><span>Switch camera and sound</span>
-      <span class="kbd">Tab</span><span>Next camera</span>
-      <span class="kbd">G</span><span>Grid or single view</span>
-      <span class="kbd">M</span><span>Bookmark this moment</span>
-      <span class="kbd">I  O</span><span>Clip start / end</span></div>`;
+    const key = (k, what) => `<span class="kbd">${k}</span><span>${what}</span>`;
+    h += `<div class="section-label group-title">Keyboard</div><div class="keys">
+      ${key('Space', 'Play or pause')}${key('← →', 'One frame')}
+      ${key(`${window.BCS_KEYS.shift} ← →`, 'One second')}${key('J  L', 'Ten seconds')}
+      ${key('1 to 9', 'Camera and sound')}${key('G', 'Grid or single view')}
+      ${key('M', 'Mark this moment')}${key('I  O', 'Clip start and end')}
+      ${key('C', 'Captions')}${key('Tab', 'Next button; Space presses it')}</div>
+      <p class="hint" style="margin:12px 0 4px">While you correct a transcript line:</p><div class="keys">
+      ${key(`${window.BCS_KEYS.mod}J`, 'Hear the line again')}${key(`${window.BCS_KEYS.mod}K`, 'Play or pause')}</div>`;
     p.innerHTML = h;
     $('#cams-add').onclick = () => addVideos();
     $$('.cam-row', p).forEach((row) => {
@@ -771,6 +820,12 @@
         else if (act === 'track') changeTrack(id, parseInt(b.dataset.v, 10));
       });
     });
+  }
+
+  function showShortcuts() {
+    if ($('#app').dataset.view !== 'workspace') { toast('Open a case first. The list of keys is under Advanced, Cameras.', 6000); return; }
+    selectTab('cameras');
+    setTimeout(() => { const k = $('#panel .keys'); if (k) k.previousElementSibling.scrollIntoView({ block: 'center' }); }, 160);
   }
 
   function changeAngle(id, angle) {
@@ -788,14 +843,8 @@
   // ---- sync tab ----
   function qualityBadge(g) {
     const q = g.syncQuality || {};
-    switch (q.level) {
-      case 'reference': return '<span class="badge">Reference</span>';
-      case 'strong': return `<span class="badge good">${I.check(11)} Matched by sound</span>`;
-      case 'moderate': return '<span class="badge warn">Matched — check</span>';
-      case 'weak': return '<span class="badge bad">Weak match</span>';
-      case 'estimate': return '<span class="badge bad">Estimated from filename</span>';
-      default: return '';
-    }
+    const [cls, text] = { reference: ['', 'Reference for the others'], strong: ['', 'Matched by sound'], moderate: ['warn', 'Matched, but check it by eye'], weak: ['bad', 'Weak match. Check it by eye'], estimate: ['bad', 'Estimated from the file name'] }[q.level] || ['', ''];
+    return `<span class="badge ${cls}">${text}</span>`;
   }
 
   function nudgeCam(id, secs) {
@@ -814,31 +863,24 @@
   function panelSync(p) {
     const sync = S.project.sync || { edges: [], residuals: [] };
     const worst = Math.max(0, ...(sync.residuals || []).map((r) => Math.abs(r.ms)));
-    let h = `<div class="section-label group-title">Alignment</div>`;
-    h += `<div class="card"><p>Cameras are lined up by matching what they hear. Each match is checked at many points across the recording.</p>`;
-    if ((sync.residuals || []).length) h += `<div class="row"><span class="hint">Cross-check between independent matches</span><span class="mono">${worst < 1 ? '< 1' : worst.toFixed(0)} ms</span></div>`;
-    h += `</div>`;
+    let h = `${advHead('Sync', '<button class="btn ghost" id="reanalyze" title="Reads every file again and recomputes the sync">Re-analyze</button>')}
+      <div class="say"><p>Cameras are lined up by matching what they hear. Each match is checked at many points across the recording.</p>
+      <p>${(sync.residuals || []).length ? `Independent matches agree to within ${worst < 1 ? 'one millisecond' : `${worst.toFixed(0)} milliseconds`}. ` : ''}Re-analyze reads every file again.</p></div>
+      <div class="band sync-cols"><span>Camera</span><span>Starts at</span><span>Points matched</span><span>Agreement</span></div>`;
     S.cams.forEach((c) => {
       const g = c.group; const q = g.syncQuality || {};
       const nudge = (S.project.nudges || {})[c.id] || 0;
-      const sel = S.syncSel === c.id;
-      h += `<div class="sync-row" data-id="${c.id}" style="--cam:${c.color}">
-        <div class="sr-head"><div class="sr-name">${ctab(c)}${esc(c.shortLabel)}</div>${qualityBadge(g)}</div>
-        <div class="kv" style="margin-top:8px">
-          <span class="k">Starts at</span><span class="v mono">${hms(c.start, true)}</span>`;
-      if (q.agree != null) h += `<span class="k">Matching points</span><span class="v">${q.agree} of ${q.total}</span><span class="k">Agreement between points</span><span class="v">±${q.spreadMs} ms</span>`;
-      if (q.driftPpm != null && Math.abs(q.driftPpm) > 20) h += `<span class="k">Clock drift</span><span class="v">${q.driftPpm} ppm</span>`;
-      if (nudge) h += `<span class="k">Manual adjustment</span><span class="v mono">${nudge > 0 ? '+' : '−'}${Math.abs(nudge * 1000).toFixed(1)} ms</span>`;
-      h += `</div>`;
-      if (g.syncMethod !== 'reference') {
-        h += `<div class="nudge" ${sel ? '' : 'style="display:none"'}>
-          <button data-n="${-FRAME}" title="Move this camera earlier by one frame">−1 fr</button><button data-n="-0.01">−10 ms</button><button data-n="-0.001">−1 ms</button>
-          <button data-n="0.001">+1 ms</button><button data-n="0.01">+10 ms</button><button data-n="${FRAME}">+1 fr</button></div>`;
-        h += `<div class="row" style="margin-top:8px"><button class="btn small ghost" data-act="adj">${sel ? 'Done adjusting' : 'Adjust manually'}</button>${nudge ? '<button class="btn small ghost" data-act="reset">Reset</button>' : '<span></span>'}</div>`;
+      const sel = S.syncSel === c.id && g.syncMethod !== 'reference';
+      h += `<div class="sync-row" data-id="${c.id}"><div class="sync-cols"><b>${esc(c.shortLabel)}</b><span>${fmtTime(c.start, true)}</span><span>${q.agree != null ? `${q.agree} of ${q.total}` : ''}</span><span>${q.spreadMs != null ? `±${q.spreadMs} ms` : ''}</span></div>
+        <div class="row"><span>${qualityBadge(g)}${q.driftPpm != null && Math.abs(q.driftPpm) > 20 ? `<span class="badge">, clock drift ${q.driftPpm} ppm</span>` : ''}</span>${g.syncMethod !== 'reference' ? `<button class="btn ghost" data-act="adj" aria-expanded="${sel}">${sel ? 'Done adjusting' : 'Adjust'}</button>` : ''}</div>`;
+      if (sel) {
+        h += `<div class="nudge">
+          <button data-n="${-FRAME}" title="Move this camera earlier by one frame">−1 frame</button><button data-n="-0.01">−10 ms</button><button data-n="-0.001">−1 ms</button>
+          <button data-n="0.001">+1 ms</button><button data-n="0.01">+10 ms</button><button data-n="${FRAME}">+1 frame</button></div>`;
       }
+      if (nudge) h += `<div class="row" style="margin-top:8px"><span>Moved <b style="font-size:16px">${signedMs(nudge)}</b> by hand</span><button class="btn ghost" data-act="reset">Reset</button></div>`;
       h += `</div>`;
     });
-    h += `<div class="row" style="margin-top:14px"><span class="hint">Re-reads every file and recomputes the sync.</span><button class="btn small" id="reanalyze">Re-analyze</button></div>`;
     p.innerHTML = h;
     $$('.sync-row', p).forEach((row) => {
       const id = row.dataset.id;
@@ -855,48 +897,31 @@
   }
 
   // ---- playback tab ----
-  function verdict(ms) { return ms < 250 ? ['good', 'Fast'] : ms < 800 ? ['warn', 'Slowish'] : ['bad', 'Slow']; }
+  function verdict(ms) { return ms < 250 ? ['', 'fast'] : ms < 800 ? ['warn', 'slowish'] : ['bad', 'slow']; }
 
   function panelPlayback(p) {
-    const proxyKeys = S.cams.map((c) => `${c.id}_${c.angle}`);
     const built = S.cams.filter((c) => c.file.proxyUrl).length;
     const running = Object.values(S.proxy).some((x) => x.state === 'running' || x.state === 'queued');
     const hasSpk = !!(S.tr && Object.keys(S.tr.spk || {}).length);
-    let h = `<div class="section-label group-title">Captions</div><div class="card">
-      <p>Shows the transcript line being spoken over the picture, with who is speaking. Captions are drawn on screen only. Nothing is added to the video or to any file.</p>
-      <div class="row"><span>Show captions</span><span class="mini-seg" id="cc-mode">${[['off', 'Off'], ['active', 'Audible camera'], ['all', 'Every camera']].map(([v, t]) => `<button data-v="${v}" class="${(S.captions || 'off') === v ? 'on' : ''}">${t}</button>`).join('')}</span></div>
-      <div class="row"><span>Show who is speaking</span><button class="toggle ${S.capSpeakers ? 'on' : ''}" id="cc-spk" aria-label="Show who is speaking"></button></div>
-      <div class="row"><span>Text size</span><span class="mini-seg" id="cc-size">${[['s', 'Small'], ['m', 'Medium'], ['l', 'Large']].map(([v, t]) => `<button data-v="${v}" class="${(S.capSize || 'm') === v ? 'on' : ''}">${t}</button>`).join('')}</span></div>
-      <div class="hint" style="margin-top:6px">${CC().hasTranscript() ? '' : 'This case has no transcript yet. Make one in the Transcript tab and captions will appear. '}Each camera shows what its own microphone picked up, including your corrections from the Transcript tab. Timing is good to about a second. ${hasSpk || !S.capSpeakers ? '' : 'Speakers have not been detected for this case yet (Transcript tab), so no names are shown. '}A name appears only after you assign a voice to a person. Voices the computer grouped on its own show as “Speaker N” marked <b>unconfirmed</b>: a guess from the sound of the voice, not an identification. Faded words are low-confidence. Always check against the audio. Press C to turn captions on or off.</div></div>`;
-    h += `<div class="section-label group-title">Seeking speed</div><div class="card">`;
-    h += `<p>Measures how quickly each camera jumps to a new moment. Slow seeking usually means the source drive is slow.</p>`;
-    if (S.bench) {
-      for (const r of S.bench) {
-        const [cls, word] = verdict(r.median);
-        h += `<div class="row"><span style="display:flex;align-items:center;gap:8px">${ctab(S.cams.find((c) => c.id === r.id), true)}${esc((S.cams.find((c) => c.id === r.id) || {}).shortLabel || '')}</span><span><span class="mono">${Math.round(r.median)} ms</span> <span class="badge ${cls}">${word}</span></span></div>`;
-      }
-      if (S.bench.some((r) => r.proxy)) h += `<div class="hint" style="margin-top:6px">Measured on local copies.</div>`;
-    }
-    h += `<div class="row" style="margin-top:10px"><span class="hint">${S.bench ? 'Median of several random jumps.' : 'Not measured yet.'}</span><button class="btn small" id="bench">${S.benchRunning ? 'Measuring…' : S.bench ? 'Test again' : 'Test seeking'}</button></div></div>`;
-
-    h += `<div class="section-label group-title">Local copies</div><div class="card">
-      <p>Smaller copies kept on this computer make seeking and scrubbing instant, even if the evidence drive is slow. Your original files are never changed and stay the source of truth.</p>
-      ${S.proxyPlan && S.proxyPlan.blocked && built < S.cams.filter((c) => c.visible).length ? `<p class="hint" style="color:var(--warn)">Not built automatically: copies for ${S.proxyPlan.n} cameras would use about ${bytes(S.proxyPlan.est)}, and this computer has ${bytes(S.proxyPlan.free)} free. Hide cameras you don’t need (Cameras tab) and build only for the rest.</p>` : ''}
-      <div class="row"><span>Use local copies when available</span><button class="toggle ${S.useProxies ? 'on' : ''}" id="proxy-toggle" aria-label="Use local copies"></button></div>
-      <div class="row"><span>Prepare them automatically</span><button class="toggle ${S.autoProxies ? 'on' : ''}" id="proxy-auto" aria-label="Prepare local copies automatically"></button></div>
-      <div class="hint" style="margin:6px 0 8px">Local copies are 720p. Turn them off to view the full-resolution originals.</div>`;
-    for (const c of S.cams) {
-      const st = S.proxy[`${c.id}_${c.angle}`];
-      const done = !!c.file.proxyUrl;
-      h += `<div class="row"><span style="display:flex;align-items:center;gap:8px">${ctab(c, true)}${esc(c.shortLabel)}</span><span class="mono" style="color:var(--text-3)">${done ? 'Ready' : st && st.state === 'running' ? Math.round(st.pct * 100) + '%' : st && st.state === 'queued' ? 'Waiting' : st && st.state === 'error' ? 'Failed' : '—'}</span></div>`;
-      if (st && st.state === 'running') h += `<div class="progress"><div style="width:${Math.round(st.pct * 100)}%"></div></div>`;
-    }
-    if (proxiesBusy()) h += `<div class="prog-total"><div class="hint">All copies</div>${P.html('proxy')}</div>`;
-    h += `<div class="row" style="margin-top:12px">`;
+    let h = `${advHead('Playback')}<div class="section-label group-title">Captions</div>
+      <div class="set-row"><span>Show captions</span>${seg('cc-mode', [['off', 'Off'], ['active', 'Audible camera'], ['all', 'Every camera']], S.captions || 'off')}</div>
+      <div class="set-row"><span>Show who is speaking</span><button class="toggle ${S.capSpeakers ? 'on' : ''}" id="cc-spk" aria-label="Show who is speaking" aria-pressed="${!!S.capSpeakers}"></button></div>
+      <div class="set-row"><span>Text size</span>${seg('cc-size', [['s', 'Small'], ['m', 'Medium'], ['l', 'Large']], S.capSize || 'm')}</div>
+      <p class="hint">${CC().hasTranscript() ? '' : 'This case has no transcript yet. Make one in the Transcript tab and captions will appear. '}Captions are drawn on screen only; nothing is added to the video or to any file. Each camera shows what its own microphone picked up, with your corrections. Timing is good to about a second. ${hasSpk || !S.capSpeakers ? '' : 'Speakers have not been detected for this case yet (Transcript tab), so no names are shown. '}A name appears only after you give a voice to a person. Other voices show as “Speaker N (unconfirmed)”, which is a guess from the sound, not an identification. Underlined words are low-confidence. Always check against the audio.</p>`;
     const allBuilt = built === S.cams.length;
-    h += running ? `<button class="btn small" id="proxy-cancel">Cancel</button>` : allBuilt ? '<span class="hint">All cameras have local copies.</span>' : `<button class="btn small primary" id="proxy-build">${built ? 'Build missing copies' : 'Build local copies'}</button>`;
-    h += built ? `<button class="btn small ghost" id="proxy-clear">Remove copies</button>` : '<span></span>';
-    h += `</div><div class="hint" style="margin-top:8px">Using ${bytes(S.project.cacheBytes || 0)} of cache on this computer.</div></div>`;
+    h += `<div class="section-label group-title" style="padding-top:22px"><span>Speed and local copies</span><span class="acts">${built && !running ? '<button class="btn ghost" id="proxy-clear">Remove copies</button>' : ''}<button class="btn ghost" id="bench" ${S.benchRunning ? 'disabled' : ''}>${S.benchRunning ? 'Measuring…' : S.bench ? 'Test again' : 'Test speed'}</button></span></div>
+      <p class="hint" style="padding-bottom:10px">Smaller copies on this computer make jumping around fast when the evidence drive is slow. They are 720p. Turn them off to see the full-resolution originals. Your original files are never changed.</p>
+      ${S.proxyPlan && S.proxyPlan.blocked && built < S.cams.filter((c) => c.visible).length ? `<p class="warn" style="padding-bottom:10px">Not built automatically: copies for ${S.proxyPlan.n} cameras would use about ${bytes(S.proxyPlan.est)}, and this computer has ${bytes(S.proxyPlan.free)} free. Hide cameras you don’t need (Advanced, Cameras) and build only for the rest.</p>` : ''}
+      <div class="set-row"><span>Use local copies when available</span><button class="toggle ${S.useProxies ? 'on' : ''}" id="proxy-toggle" aria-label="Use local copies" aria-pressed="${!!S.useProxies}"></button></div>
+      <div class="set-row"><span>Prepare them automatically</span><button class="toggle ${S.autoProxies ? 'on' : ''}" id="proxy-auto" aria-label="Prepare local copies automatically" aria-pressed="${!!S.autoProxies}"></button></div>
+      <div class="band play-cols"><span>Camera</span><span>Local copy</span><span>Time to jump</span></div>`;
+    for (const c of S.cams) {
+      const st = S.proxy[`${c.id}_${c.angle}`], r = (S.bench || []).find((x) => x.id === c.id), [cls, word] = r ? verdict(r.median) : ['', ''];
+      const copy = c.file.proxyUrl ? 'Ready' : st && st.state === 'running' ? Math.round(st.pct * 100) + '%' : st && st.state === 'queued' ? 'Waiting' : st && st.state === 'error' ? 'Failed' : 'None';
+      h += `<div class="play-cols"><span>${esc(c.shortLabel)}</span><span>${copy}</span><span class="badge ${cls}">${r ? `${Math.round(r.median)} ms, ${word}` : 'Not measured'}</span></div>`;
+    }
+    if (proxiesBusy()) h += `<div style="padding-top:12px">${P.html('proxy')}</div>`;
+    h += `<div class="row" style="padding-top:14px"><span class="hint">${S.bench ? `Time to jump is the median of several random jumps${S.bench.some((r) => r.proxy) ? ', measured on local copies' : ''}. ` : ''}Using ${bytes(S.project.cacheBytes || 0)} on this computer.</span>${running ? '<button class="btn small" id="proxy-cancel">Cancel</button>' : allBuilt ? '' : `<button class="btn small primary" id="proxy-build">${built ? 'Build missing copies' : 'Build local copies'}</button>`}</div>`;
     p.innerHTML = h;
     $$('#cc-mode button').forEach((b) => { b.onclick = () => setCaptions(b.dataset.v); });
     $('#cc-spk').onclick = () => { S.capSpeakers = !S.capSpeakers; savePrefs(); CC().refresh(); renderPanel(); };
@@ -912,39 +937,44 @@
   // Local copies only for the cameras being watched, never all of a large case, and never when
   // they would take a big share of the disk. (A 20-camera case needs tens of gigabytes.)
   async function buildProxies() {
-    for (const c of S.cams) if (c.visible && !c.file.proxyUrl) await bcs.invoke('proxy:build', S.project.id, c.id, c.angle);
+    const { id } = S.project;
+    for (const c of S.cams) if (c.visible && !c.file.proxyUrl) await bcs.invoke('proxy:build', id, c.id, c.angle);
   }
 
   // Tell the reviewer about audio tracks that couldn't be read, so a missing microphone isn't silently overlooked.
-  function skippedAudioNote(groups) {
-    const items = [];
-    for (const g of groups || []) for (const a of g.skippedAudio || []) {
-      const what = [a.codecTag && `format "${a.codecTag}"`, a.handler && `labelled "${a.handler}"`].filter(Boolean).join(', ');
-      items.push(`${g.label.split(' · ')[0]}: ${a.friendly}${what ? ` (${what})` : ''}`);
-    }
+  // The Files tab and the title bar keep saying so after the notice is gone.
+  const unheardTracks = (project) => (project.groups || []).flatMap((g) => (g.skippedAudio || []).map((a) => ({ g, a, what: [a.codecTag && `format "${a.codecTag}"`, a.handler && `labelled "${a.handler}"`].filter(Boolean).join(', ') })));
+  function skippedAudioNote(project) {
+    const items = unheardTracks(project).map(({ g, a, what }) => `${g.label.split(', ')[0]}: ${a.friendly}${what ? ` (${what})` : ''}`);
     if (!items.length) return '';
     const shown = items.slice(0, 3).join('; ') + (items.length > 3 ? `; and ${items.length - 3} more` : '');
-    return `${items.length} audio track${items.length === 1 ? ' is' : 's are'} in a format this app can’t read and ${items.length === 1 ? 'was' : 'were'} left out: ${shown}. The other tracks work normally.`;
+    return `${items.length} audio track${items.length === 1 ? ' is' : 's are'} in a format this app can’t read and ${items.length === 1 ? 'was' : 'were'} left out: ${shown}. The other tracks work normally. Listed under Advanced, Files.`;
   }
 
   async function maybeAutoProxies() {
-    if (!S.autoProxies || !S.project) return;
+    const project = S.project;
+    if (!S.autoProxies || !project) return;
     const missing = S.cams.filter((c) => c.visible && !c.file.proxyUrl);
     if (!missing.length) return;
     const est = missing.reduce((a, c) => a + (c.file.duration || 0) * 5e6 / 8 * 1.15, 0);
     const { free } = await bcs.invoke('disk:free');
+    if (S.project !== project) return;
     S.proxyPlan = { est, free, n: missing.length, blocked: est > 8e9 || free - est < 25e9 };
     if (S.proxyPlan.blocked) {
-      toast(`Local copies for ${missing.length} cameras would use about ${bytes(est)} (${bytes(free)} free), so they weren’t built automatically. See Playback.`, 10000);
+      toast(`Local copies for ${missing.length} cameras would use about ${bytes(est)} (${bytes(free)} free), so they weren’t built automatically. See Advanced, Playback.`, 10000);
       if (S.tab === 'playback') renderPanel();
       return;
     }
     buildProxies();
   }
 
+  // Work goes on for a case that is no longer on screen; its messages are not about this one.
+  const isOpen = (m) => !!S.project && m.projectId === S.project.id;
+
   async function refreshProject() {
-    const fresh = await bcs.invoke('project:get', S.project.id);
-    if (!fresh) return;
+    const project = S.project; if (!project) return;
+    const fresh = await bcs.invoke('project:get', project.id);
+    if (!fresh || S.project !== project) return;
     S.project.cacheBytes = fresh.cacheBytes;
     for (const c of S.cams) {
       const g = fresh.groups.find((x) => x.id === c.id);
@@ -966,11 +996,11 @@
     const res = await runBenchmark(true, 3);
     if (!res) return;
     const slow = res.filter((r) => r.median >= 800);
-    if (slow.length && !S.useProxies) toast(`Seeking on ${slow.map((r) => r.label.split(' · ')[0]).join(', ')} is slow. Local copies would help — see Playback.`, 7000);
+    if (slow.length && !S.useProxies) toast(`Seeking on ${slow.map((r) => (S.cams.find((c) => c.id === r.id) || {}).shortLabel || r.label).join(', ')} is slow. Local copies would help: see Advanced, Playback.`, 7000);
   }
 
   bcs.on('proxy:progress', async (m) => {
-    if (!S.project) return;
+    if (!isOpen(m)) return;
     if (!proxiesBusy()) { // a new batch: earlier copies are not part of it
       for (const k of Object.keys(S.proxy)) if (S.proxy[k].state !== 'error') delete S.proxy[k];
       P.start('proxy');
@@ -989,12 +1019,10 @@
   // ---- files tab ----
   function panelFiles(p) {
     const hs = S.hash;
-    let h = `<div class="section-label group-title">Integrity</div><div class="card">
-      <p>Your originals are opened read-only. A fingerprint (SHA-256) of each file lets you show later that nothing changed.</p>`;
-    if (hs.running) h += `${P.html('hash')}<div class="row" style="margin-top:10px"><span class="hint">Reading ${bytes(S.project.groups.reduce((a, g) => a + g.files.reduce((b, f) => b + f.size, 0), 0))}</span><button class="btn small" id="hash-cancel">Stop</button></div>`;
-    else h += `<div class="row"><span class="hint">Reads every file once; can take a while on a network drive.</span><button class="btn small" id="hash-start" ${window.BCS.integrity.running() ? 'disabled' : ''}>Fingerprint originals</button></div>`;
-    h += `</div>`;
-    h += `<div class="section-label group-title">Re-check</div>${window.BCS.integrity.html(hs.running)}`;
+    const all = S.project.groups.reduce((t, g) => t + g.files.reduce((n, f) => n + f.size, 0), 0);
+    let h = `${advHead('Files')}<div class="card">${window.BCS.integrity.html(hs.running)}
+      ${hs.running ? `<h4 style="margin-top:14px">Fingerprinting ${bytes(all)}…</h4>${P.html('hash')}<div style="margin-top:10px"><button class="btn small" id="hash-cancel">Stop</button></div>` : ''}
+      <p class="hint" style="margin-top:14px">Your originals are opened read-only. A fingerprint (SHA-256) of each file lets you show later that nothing changed. Checking reads every file, which can take a while on a network drive.</p></div>`;
     const WHY = {
       unreadable: 'Could not be read. The file may be damaged, incomplete, or still copying.',
       format: 'This app does not open this video format.',
@@ -1002,10 +1030,15 @@
       folder: 'This folder could not be opened, so any video in it is missing here.',
       missing: 'Not found at this location.',
     };
-    if ((S.project.skipped || []).length) h += `<div class="section-label group-title">Not opened</div><div class="card"><p>These are not part of the view, the sync or the transcript.</p>${S.project.skipped.map((x) => `<div class="file" data-path="${esc(x.path)}"><div class="row" style="align-items:flex-start"><div class="f-name">${esc(x.name)}</div><button class="icon-btn" data-act="reveal" title="Show in folder" style="margin:-6px -6px 0 0">${I.reveal(14)}</button></div><div class="f-meta">${WHY[x.reason] || ''}${x.detail ? ' ' + esc(x.detail) : ''}</div></div>`).join('')}</div>`;
+    if ((S.project.skipped || []).length) h += `<div class="rule"></div><div class="section-label group-title">Not opened</div><p style="padding-bottom:10px">These are not part of the view, the sync or the transcript.</p>${S.project.skipped.map((x) => `<div class="file" data-path="${esc(x.path)}"><div class="row"><div class="f-name">${esc(x.name)}</div><button class="btn ghost" data-act="reveal">Show in folder</button></div><div class="f-meta">${WHY[x.reason] || ''}${x.detail ? ' ' + esc(x.detail) : ''}</div></div>`).join('')}`;
+    const unheard = unheardTracks(S.project);
+    if (unheard.length) h += `<div class="rule"></div><div class="section-label group-title" id="files-unheard">Sound not readable</div><p style="padding-bottom:10px">This app can’t read the format of these sound tracks. What they recorded is not played, not used for the sync and not in the transcript. The picture and the other tracks of the same file work normally.</p>${unheard.map(({ g, a, what }) => {
+      const cam = S.cams.find((c) => c.id === g.id), f = g.files.find((x) => x.name === a.file);
+      return `<div class="file" data-path="${esc(f ? f.path : '')}"><div class="row"><div class="f-name">${esc(a.friendly)}</div>${f ? `<button class="btn ghost" data-act="reveal">Show in folder</button>` : ''}</div><div class="f-meta">${cam ? `${esc(cam.shortLabel)}, ` : ''}${esc(a.file)}${what ? `, ${esc(what)}` : ''}</div></div>`;
+    }).join('')}`;
+    h += '<div class="rule"></div>';
     for (const g of S.project.groups) {
       const cam = S.cams.find((c) => c.id === g.id);
-      h += `<div class="section-label group-title" style="display:flex;align-items:center;gap:8px">${ctab(cam, true)}${esc(cam.shortLabel)}</div>`;
       for (const f of g.files) {
         const live = hs.files[f.path];
         const hash = (live && live.sha256) || (f.hash && f.hash.sha256);
@@ -1015,9 +1048,9 @@
         if (f.added) flags.push('<span class="badge" title="Added to this case after the first import">Added</span>');
         if (!f.exists) flags.push('<span class="badge bad">Missing</span>');
         h += `<div class="file" data-path="${esc(f.path)}">
-          <div class="row" style="align-items:flex-start"><div class="f-name">${esc(f.name)}</div><button class="icon-btn" data-act="reveal" title="Show in Finder" style="margin:-6px -6px 0 0">${I.reveal(14)}</button></div>
-          <div class="f-meta">Angle ${f.angle} · ${f.width}×${f.height} · ${esc((f.codec || '').toUpperCase())} · ${bytes(f.size)} · ${hms(f.duration)}</div>
-          ${flags.length ? `<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">${flags.join('')}</div>` : ''}
+          <div class="row"><div class="f-name">${esc(f.name)}</div><button class="btn ghost" data-act="reveal">Show in folder</button></div>
+          <div class="f-meta">${esc(cam.shortLabel)}, ${g.files.length > 1 ? `angle ${f.angle}, ` : ''}${f.width} × ${f.height}, ${esc((f.codec || '').toUpperCase())}, ${bytes(f.size)}, ${fmtTime(f.duration)}</div>
+          ${flags.length ? `<div class="acts">${flags.join('')}</div>` : ''}
           ${live && live.state === 'running' ? `<div class="progress"><div style="width:${Math.round((live.pct || 0) * 100)}%"></div></div>` : ''}
           ${hash ? `<div class="f-hash">SHA-256 ${hash}</div>` : ''}
           ${f.added ? '<button class="btn small ghost" data-act="unadd" style="margin-top:8px">Remove from case…</button>' : ''}
@@ -1043,6 +1076,7 @@
   }
 
   bcs.on('hash:progress', (m) => {
+    if (!isOpen(m)) return;
     const hs = S.hash;
     if (m.path) hs.files[m.path] = Object.assign(hs.files[m.path] || {}, m);
     if (m.overall != null) { hs.overall = m.overall; P.update('hash', m.overall, 1, { skip: m.state === 'cached' }); }
@@ -1052,11 +1086,16 @@
   });
 
   // ---------- boot ----------
+  // Unless the reviewer has dragged it to a height, the timeline is as tall as its cameras need (up to eight).
+  function fitTimeline() {
+    let own = null; try { own = localStorage.getItem('bcs.timelineHeight'); } catch (_) { /* ignore */ }
+    if (!own && S.timeline) $('.stage-col').style.setProperty('--tl-h', S.timeline.fitHeight() + 'px');
+  }
   // Drag the bar above the timeline to make it taller or shorter (double-click: fit every camera).
   function initResizer() {
     const h = $('#tl-resizer'), col = $('.stage-col'), wrap = $('.timeline-wrap');
     if (!h || !col) return;
-    const clampH = (v) => Math.max(90, Math.min(v, window.innerHeight - 44 - 300));
+    const clampH = (v) => Math.max(90, Math.min(v, window.innerHeight - 44 - 260));
     const apply = (v, save) => {
       col.style.setProperty('--tl-h', Math.round(v) + 'px');
       if (save) { try { localStorage.setItem('bcs.timelineHeight', String(Math.round(v))); } catch (_) { /* ignore */ } }
@@ -1067,7 +1106,7 @@
     h.addEventListener('pointermove', (e) => { if (active) apply(clampH(startH + (startY - e.clientY)), false); });
     const end = (e) => { if (!active) return; active = false; h.classList.remove('drag'); apply(wrap.getBoundingClientRect().height, true); };
     h.addEventListener('pointerup', end); h.addEventListener('pointercancel', end);
-    h.addEventListener('dblclick', () => apply(clampH(S.timeline ? S.timeline.fitHeight() : 150), true));
+    h.addEventListener('dblclick', () => { col.style.removeProperty('--tl-h'); try { localStorage.removeItem('bcs.timelineHeight'); } catch (_) { /* ignore */ } fitTimeline(); });
     window.addEventListener('resize', () => { const cur = wrap.getBoundingClientRect().height; if (cur > window.innerHeight * 0.62) apply(clampH(window.innerHeight * 0.6), false); });
   }
 
@@ -1077,10 +1116,13 @@
     initWelcome();
     initTransport();
     initResizer();
-    $$('#tabs button').forEach((b) => { b.onclick = () => selectTab(b.dataset.tab); });
+    $$('#tabs [data-tab]').forEach((b) => { b.onclick = () => selectTab(b.dataset.tab); });
+    initAdvanced();
+    $('#proc-cancel').onclick = cancelOpening;
+    bcs.on('menu:shortcuts', showShortcuts);
     renderTitlebar();
-    window.BCS.app = { S, openFolder, addVideos, setMode, selectTab, selectCam, runBenchmark, hms, toast };
-    window.BCS.ctx = { S, hms, toast, debounce, selectCam, selectTab, renderPanel, ctab, refreshTime: onTime, savePrefs };
+    window.BCS.app = { S, openFolder, goHome, setMode, selectTab, selectCam, runBenchmark, hms, toast };
+    window.BCS.ctx = { S, hms, toast, debounce, selectCam, selectTab, renderPanel, tm: fmtTime, refreshTime: onTime, savePrefs };
     if (bcs.autotest) window.BCS.autotestReady = true;
   }
   init();

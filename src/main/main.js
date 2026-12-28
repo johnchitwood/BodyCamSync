@@ -40,7 +40,7 @@ const IS_MAC = process.platform === 'darwin';
 // always paper on these systems, with near-black button symbols, so the buttons never land on navy.
 // (Recolouring the buttons at runtime with setTitleBarOverlay is unreliable on Windows: the symbols
 // could stay dark on the navy bar until hovered, which made minimize and maximize invisible.)
-const PAPER = { color: '#f6f7f5', symbolColor: '#0b1118', height: 44 };
+const PAPER = { color: '#ffffff', symbolColor: '#000000', height: 42 }; // 42: the bar's black rule runs on beneath the buttons
 
 function createWindow() {
   win = new BrowserWindow({
@@ -49,7 +49,7 @@ function createWindow() {
     minWidth: 1100,
     minHeight: 680,
     show: false,
-    backgroundColor: '#0d0e10',
+    backgroundColor: '#e6e6e6',
     ...(IS_MAC
       ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 17 } }
       // Windows/Linux: our own title bar, with the system window buttons drawn over its right end
@@ -130,6 +130,7 @@ function showAbout() {
 }
 function helpItems() {
   return [
+    { label: 'Keyboard Shortcuts', click: () => send('menu:shortcuts') }, { type: 'separator' },
     testBuild.IS_TEST ? { label: 'Test Version (Does Not Update Itself)', enabled: false } : { label: 'Check for Updates…', click: () => updater.check(true) },
     { label: 'Download the Latest Version', click: () => shell.openExternal(`${REPO_URL}/releases`) },
     { label: 'Report a Problem', click: () => shell.openExternal(`${REPO_URL}/issues/new`) },
@@ -141,7 +142,8 @@ function buildMenu() {
   const template = [
     ...(IS_MAC ? [{ label: 'BodyCamSync', submenu: [{ label: 'About BodyCamSync', click: showAbout }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] }] : []),
     { label: 'File', submenu: fileItems() },
-    { label: 'Edit', submenu: [{ role: 'copy' }, { role: 'selectAll' }] },
+    // Without these entries a Mac has no keyboard shortcut for them in any text field.
+    { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
     { label: 'View', submenu: [{ role: 'togglefullscreen' }, { type: 'separator' }, { role: 'toggleDevTools' }] },
     { label: 'Window', submenu: [{ role: 'minimize' }, ...(IS_MAC ? [{ role: 'zoom' }] : [])] },
     { role: 'help', label: 'Help', submenu: helpItems() },
@@ -223,30 +225,48 @@ async function offerEarlierWork(folder, files) {
   if (r.response !== 0) return { folder, notFrom: [found.id] };
   await stopJobs(found.id);
   relink.adopt(found.id, { newId, folder, selection: files, files: list });
-  return { folder };
+  return { folder, adopted: found.id };
 }
 
-// `target` is a folder path, a single file path, or a list of files/folders.
-ipcMain.handle('project:open', async (_e, target, opts = {}) => {
+// One case is prepared at a time. Choosing another one stops the one before it, and waits until it has let go of its files.
+let preparing = null; // { ac, ended }
+async function prepare(run) {
+  const before = preparing, ac = new AbortController();
+  let end;
+  const mine = preparing = { ac, ended: new Promise((r) => { end = r; }) };
   try {
-    const list = Array.isArray(target) ? target : [target];
-    let folder, files = null;
-    if (list.length === 1 && isDir(list[0])) folder = list[0];
-    else {
-      files = media.expandPaths(list);
-      if (!files.length) throw new Error('No video files found in the selection.');
-      folder = media.commonDir(files);
-    }
-    // "Re-analyze" replaces the sound files these are reading.
-    if (opts.force) await stopSpeech(files ? store.idForFiles(files) : store.idFor(folder));
-    const from = opts.force ? { folder } : await offerEarlierWork(folder, files);
-    const project = await analyzer.analyze(from.folder, { emit: (m) => send('analysis:progress', m), force: !!opts.force, files, notFrom: from.notFrom });
+    if (before) { before.ac.abort(); await before.ended; }
+    return await run(ac.signal, (m) => { if (!ac.signal.aborted) send('analysis:progress', m); });
+  } catch (err) {
+    return ac.signal.aborted ? { ok: false, cancelled: true } : { ok: false, error: String((err && err.message) || err) };
+  } finally { if (preparing === mine) preparing = null; end(); }
+}
+ipcMain.handle('project:cancelOpen', () => { if (preparing) preparing.ac.abort(); return true; });
+
+// `target` is a folder path, a single file path, or a list of files/folders.
+ipcMain.handle('project:open', (_e, target, opts = {}) => prepare(async (signal, emit) => {
+  const list = Array.isArray(target) ? target : [target];
+  let folder, files = null;
+  if (list.length === 1 && isDir(list[0])) folder = list[0];
+  else {
+    files = media.expandPaths(list);
+    if (!files.length) throw new Error('No video files found in the selection.');
+    folder = media.commonDir(files);
+  }
+  if (signal.aborted) throw new Error('cancelled');
+  // "Re-analyze" replaces the sound files these are reading.
+  if (opts.force) await stopSpeech(files ? store.idForFiles(files) : store.idFor(folder));
+  const from = opts.force ? { folder } : await offerEarlierWork(folder, files);
+  try {
+    const project = await analyzer.analyze(from.folder, { emit, force: !!opts.force, files, notFrom: from.notFrom, signal });
     openId = project.id;
     return { ok: true, project: analyzer.decorate(project) };
   } catch (err) {
-    return { ok: false, error: String(err && err.message || err) };
+    if (!signal.aborted) throw err;
+    analyzer.discard(from.folder, files);
+    return { ok: false, cancelled: true, adopted: from.adopted };
   }
-});
+}));
 
 // Add videos, from any folder, to the case on screen. Everything saved for the case stays as it is.
 ipcMain.handle('case:add', async (_e, id, target) => {
@@ -350,7 +370,7 @@ ipcMain.handle('project:setPrefs', (_e, id, prefs) => {
   const p = store.load(id); if (!p) return false;
   p.prefs = prefs; store.save(id, p); return true;
 });
-// Analysis tab: gaps, key moments, stop timer, clearer listening copies
+// Advanced menu, Analysis: gaps, key moments, stop timer, clearer listening copies
 const findings = require('./findings');
 const listening = require('./listening');
 app.on('will-quit', () => listening.cancel());
@@ -369,13 +389,13 @@ ipcMain.handle('listening:build', guarded((id, wanted) => { listening.build(id, 
 ipcMain.handle('listening:cancel', guarded(() => listening.cancel()));
 ipcMain.handle('listening:remove', guarded((id) => listening.remove(id)));
 
-ipcMain.handle('proxy:build', (_e, id, groupId, angle) => { jobs.buildProxy(id, groupId, angle, (m) => send('proxy:progress', m)); return true; });
+ipcMain.handle('proxy:build', (_e, id, groupId, angle) => { jobs.buildProxy(id, groupId, angle, (m) => send('proxy:progress', { projectId: id, ...m })); return true; });
 ipcMain.handle('proxy:cancel', () => { jobs.cancelProxies(); return true; });
 ipcMain.handle('proxy:remove', (_e, id) => { jobs.removeProxies(id); return true; });
 ipcMain.handle('disk:free', () => ({ free: jobs.freeBytes() }));
 ipcMain.handle('hash:start', (_e, id) => {
   verify.seed(id); // keep the first fingerprint of every file, even if the file has changed since
-  jobs.hashFiles(id, (m) => { if (m.state === 'finished') verify.seed(id); send('hash:progress', m); });
+  jobs.hashFiles(id, (m) => { if (m.state === 'finished') verify.seed(id); send('hash:progress', { projectId: id, ...m }); });
   return true;
 });
 ipcMain.handle('hash:cancel', () => { jobs.cancelHash(); return true; });

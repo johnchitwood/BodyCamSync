@@ -21,7 +21,7 @@
     running: false, queued: false, progress: {}, overall: 0, model: null, error: '',
     asked: false, spkStopped: false, // the user pressed the button for this case; the user stopped speaker identification
     spkRun: { running: false, overall: 0, progress: {} }, spkModel: null, spkError: '',
-    editing: null, _now: -1, lastScroll: 0, matchCount: 0, sel: new Set(), lastSelIdx: null, _batch: null,
+    editing: null, draft: null, _now: -1, lastScroll: 0, matchCount: 0, sel: new Set(), lastSelIdx: null, _batch: null,
   };
 
   // ---------- helpers ----------
@@ -30,6 +30,8 @@
   const ekey = (t) => gkey(t.groupId, t.track) + (t.lang && t.lang !== 'en' ? '@' + t.lang : '');
   const lineT = (l) => l.cam.start + l.local;
   const markRe = (q) => new RegExp('(' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig');
+  // Work goes on for a case that is no longer on screen; its messages are not about this one.
+  const isOpen = (m) => { const p = C().S.project; return !!p && (!m.projectId || m.projectId === p.id); };
   const newId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 
   const personById = (id) => TR.review.people.find((p) => p.id === id) || null;
@@ -93,8 +95,11 @@
   function reset() {
     const S = C().S;
     TR.sel.clear(); TR.lastSelIdx = null;
-    TR.off.clear(); TR.q = ''; TR.progress = {}; TR.running = false; TR.error = ''; TR.editing = null; TR._now = -1;
+    if (TR.caseId && dirty()) unfinished.set(TR.caseId, TR.draft); // a correction not yet saved waits for the case to be opened again
+    TR.caseId = S.project ? S.project.id : null;
+    TR.off.clear(); TR.q = ''; TR.progress = {}; TR.running = false; TR.error = ''; endEdit(); TR._now = -1;
     TR.queued = false; TR.asked = false; TR.spkStopped = false; TR._afterSpkModel = null; P.stop('transcript'); P.stop('speakers');
+    TR.data = { tracks: [] }; TR.lines = []; TR.allLines = []; TR.vis = [];
     TR.spkRun = { running: false, overall: 0, progress: {} }; TR.spkError = ''; TR.review = emptyReview(); TR.spk = {}; TR.stale.clear();
     virtuals.clear(); closeMenu();
     S.tr = TR;
@@ -117,6 +122,8 @@
     TR.stale.clear();
     for (const t of TR.data.tracks) { const gk = ekey(t); const b = TR.review.base[gk]; if (b && t.key && b !== t.key) TR.stale.add(gk); }
     buildLines();
+    if (unfinished.has(id) && !TR.editing) { TR.draft = unfinished.get(id); TR.editing = TR.draft.key; unfinished.delete(id); }
+    checkDraft();
   }
 
   // ---------- building the visible list ----------
@@ -175,6 +182,7 @@
     for (const g of groups) {
       let rep = g[0];
       for (const x of g) if (rep.flag && !x.flag) rep = x; else if (!!x.flag === !!rep.flag && x.conf * x.text.length > rep.conf * rep.text.length * 1.15) rep = x;
+      rep = g.find((x) => TR.editing === editKeyOf(x)) || rep; // a line being corrected stays in sight
       rep.alts = g.filter((x) => x !== rep);
       kept.push(rep);
     }
@@ -185,7 +193,7 @@
     kept.forEach((l) => { l.n = l.deleted ? null : ++num; });
     TR.flagged = kept.filter((l) => l.flag).length;
     TR.flaggedHidden = TR.showFlagged ? 0 : TR.flagged;
-    TR.lines = TR.showFlagged ? kept : kept.filter((l) => !l.flag);
+    TR.lines = TR.showFlagged ? kept : kept.filter((l) => !l.flag || TR.editing === editKeyOf(l));
     if (window.BCS.captions) setTimeout(() => window.BCS.captions.update(), 0); // on-screen captions follow edits
   }
 
@@ -198,35 +206,37 @@
     const editing = TR.editing === l.key + (l.part != null ? '#' + l.part : '');
     let body;
     if (editing) {
-      body = `<textarea class="tl-edit" rows="3" spellcheck="true">${esc(l.text)}</textarea>
+      body = `<div class="tl-edit-wrap" style="grid-column:2/4"><textarea class="tl-edit" rows="3" spellcheck="true">${esc(TR.draft ? TR.draft.text : l.text)}</textarea>
         <div class="tl-edit-bar"><button class="btn small primary" data-act="save">Save</button><button class="btn small ghost" data-act="cancel">Cancel</button><span class="grow"></span>
         <button class="btn small ghost" data-act="split" title="Split into two lines at the cursor">Split here</button>
         <button class="btn small ghost" data-act="delete">${l.deleted ? 'Restore' : 'Delete'}</button>
-        ${l.edited && !l.split ? '<button class="btn small ghost" data-act="revert" title="Go back to the machine text">Revert</button>' : ''}${l.split ? '<button class="btn small ghost" data-act="unsplit" title="Rejoin the split line">Unsplit</button>' : ''}</div>`;
+        ${l.edited && !l.split ? '<button class="btn small ghost" data-act="revert" title="Go back to the machine text">Revert</button>' : ''}${l.split ? '<button class="btn small ghost" data-act="unsplit" title="Rejoin the split line">Unsplit</button>' : ''}</div>
+        <div class="tl-edit-keys"><button class="linkbtn" data-act="replay">Hear it again</button> ${window.BCS_KEYS.mod}J<button class="linkbtn" data-act="toggle">Play or pause</button> ${window.BCS_KEYS.mod}K</div></div>`;
     } else {
       const words = (l.w && l.w.length ? l.w : [[l.text, 1]]).map(([w, p]) => {
         let h = esc(w);
         if (TR.q) h = h.replace(markRe(esc(TR.q)), '<mark>$1</mark>');
         return p < 0.45 ? `<span class="lowc" title="Low confidence">${h}</span>` : h;
       }).join(' ');
-      body = `<div class="tl-text" title="Double-click to edit">${words}</div>`;
+      const why = l.deleted ? 'Deleted' : l.edited ? `<span title="Machine text: ${esc(l.machine)}">Edited by you</span>` : l.flag ? `<b title="${l.flag === 'repeat' ? 'The same line several times in a row. It may really have been repeated, or the software may have repeated it over noise.' : 'A phrase the software sometimes makes up over noise. It may also have been said.'}">Check audio</b> before relying on this line` : '';
+      body = `<div><div class="tl-text" title="Double-click to edit">${words}</div>${why ? `<span class="tl-flags">${why}</span>` : ''}</div>`;
     }
     const p = l.person;
-    const chipLabel = p ? displayName(p) : (l.cluster == null && !Object.keys(TR.spk).length ? '' : 'Unassigned');
-    const chip = (chipLabel || Object.keys(TR.spk).length)
-      ? `<button class="spk-chip ${p ? '' : 'none'} ${p && p.auto ? 'auto' : ''}" style="--sp:${p ? p.color : '#6b737e'}" data-act="speaker" title="${p && p.auto ? 'Detected voice, not named yet. Click to name or change' : 'Change speaker'}"><i></i>${esc(chipLabel)}<svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m2 3.8 3 3 3-3"/></svg></button>` : '';
-    const alts = l.alts.length ? `<span class="alts" title="Also picked up by: ${esc(l.alts.map((a) => a.cam.shortLabel + (a.mic ? ' (' + a.mic + ')' : '')).join(', '))}">+${l.alts.length}</span>` : '';
-    const tag = l.deleted ? '<span class="edtag del">Deleted</span>' : l.edited ? `<span class="edtag" title="Machine text: ${esc(l.machine)}">Edited</span>` : l.flag ? `<span class="edtag" title="${l.flag === 'repeat' ? 'The same line several times in a row. It may really have been repeated, or the software may have repeated it over noise.' : 'A phrase the software sometimes makes up over noise. It may also have been said.'} Listen before relying on it.">Check audio</span>` : '';
+    const voices = Object.keys(TR.spk).length;
+    // Before anyone's voice has been told apart, the best answer to "who" is whose camera heard it.
+    const who = p || l.cluster != null || voices
+      ? `<button class="spk-chip ${p ? '' : 'none'}" data-act="speaker" title="${p && p.auto ? 'Detected voice, not named yet. Click to name or change' : 'Change speaker'}">${esc(p ? displayName(p) : 'Unassigned')}${p && p.auto ? '<em>(unconfirmed)</em>' : ''}</button>`
+      : `<span class="tl-cam">${esc(l.cam.shortLabel)}</span>`;
+    const also = l.alts.length ? ` title="Also picked up by ${esc(l.alts.map((a) => a.cam.shortLabel + (a.mic ? ' (' + a.mic + ')' : '')).join(', '))}"` : '';
+    const more = `<span${also}>${l.n == null ? '' : `Page ${pageOf(l)}, line ${lineOnPage(l)}, `}${esc(l.cam.shortLabel)}${l.mic && l.cam.group.tracks.filter((t) => !t.silent).length > 1 ? `, ${esc(l.mic)}` : ''}${l.alts.length ? ` and ${l.alts.length} more` : ''}</span><button class="pen" data-act="edit">Edit</button>`;
     return `<div class="tl ${l.deleted ? 'deleted' : ''} ${editing ? 'editing' : ''} ${TR.sel.has(editKeyOf(l)) ? 'sel' : ''}" data-i="${i}">
-      <span class="tl-num" title="${l.n == null ? 'Deleted' : `Page ${pageOf(l)}, line ${lineOnPage(l)}`}">${l.n == null ? '' : l.n}</span>
-      <button class="tl-time mono" title="Jump here">${C().hms(Math.max(0, lineT(l)))}</button>
-      <div class="tl-meta">${chip}<span class="cam">${C().ctab(l.cam, true)}${esc(l.cam.shortLabel)}${l.mic ? ` <em>${esc(l.mic)}</em>` : ''}</span>${tag}${alts}${editing ? '' : '<button class="pen" data-act="edit" title="Edit this line">✎</button>'}</div>
-      ${body}</div>`;
+      <button class="tl-time" title="Jump here${l.n == null ? '' : `. Page ${pageOf(l)}, line ${lineOnPage(l)}`}">${C().tm(Math.max(0, lineT(l)))}</button>
+      ${editing ? '' : `<div class="tl-who">${who}</div>`}${body}${editing ? '' : `<div class="tl-more">${more}</div>`}</div>`;
   }
 
   function visibleLines() {
     const q = TR.q.trim().toLowerCase();
-    return TR.lines.filter((l) => !TR.off.has(l.camId) && (!q || l.text.toLowerCase().includes(q) || displayName(l.person).toLowerCase().includes(q)));
+    return TR.lines.filter((l) => TR.editing === editKeyOf(l) || !TR.off.has(l.camId) && (!q || l.text.toLowerCase().includes(q) || displayName(l.person).toLowerCase().includes(q)));
   }
 
   function fillList() {
@@ -236,12 +246,24 @@
     TR.vis = vis; TR.matchCount = vis.length;
     if (!TR.lines.length) { box.innerHTML = ''; S.timeline && S.timeline.setMarks([]); return; }
     let lastPage = 0;
-    box.innerHTML = vis.length ? vis.map((l, i) => { const pg = pageOf(l) || lastPage; const mark = pg !== lastPage ? `<div class="tl-page">Page ${pg}</div>` : ''; lastPage = pg; return mark + lineHtml(l, i); }).join('') : `<div class="hint" style="padding:18px 2px 18px 58px">No matches.</div>`;
-    const cnt = $('#tr-count'); if (cnt) cnt.textContent = TR.q ? `${vis.length} match${vis.length === 1 ? '' : 'es'}` : `${vis.length} lines`;
-    if (cnt && TR.flaggedHidden) cnt.textContent += ` · ${TR.flaggedHidden} possible-noise line${TR.flaggedHidden === 1 ? '' : 's'} hidden`;
+    // moments the reviewer marked stand as headings at their place in the talk (not among search results)
+    const marks = TR.q ? [] : window.BCS.notes.numbered().map((m) => ({ ...m }));
+    const heads = (from, end, next) => { // a mark goes above the line being spoken when it was made, or the line about to start
+      const until = Math.max(from + 0.75, Math.min(end, next - 0.75));
+       let h = ''; while (marks.length && marks[0].t < until) { const m = marks.shift(); h += `<button class="tl-mark" data-mark="${m.id}" title="Jump here"><span><span class="no">${m.n}</span></span><b>${esc(m.title)}</b><span>${C().tm(m.t)}</span></button>`; } return h; };
+    box.innerHTML = vis.length ? vis.map((l, i) => { const pg = pageOf(l) || lastPage; const page = pg !== lastPage ? `<div class="tl-page">Page ${pg}</div>` : ''; lastPage = pg; return page + heads(lineT(l), lineT(l) + Math.min(l.len, 2), vis[i + 1] ? lineT(vis[i + 1]) : Infinity) + lineHtml(l, i); }).join('') + heads(Infinity, Infinity, Infinity) : '<p style="padding:14px 0">No matches.</p>';
+    const cnt = $('#tr-count');
+    if (cnt) {
+      cnt.textContent = [TR.q ? `${vis.length} match${vis.length === 1 ? '' : 'es'}` : '', TR.flaggedHidden ? `${TR.flaggedHidden} possible-noise line${TR.flaggedHidden === 1 ? '' : 's'} hidden (shown from the end of the transcript)` : ''].filter(Boolean).join('. ');
+      cnt.hidden = !cnt.textContent;
+    }
     S.timeline && S.timeline.setMarks(TR.q ? vis.map(lineT) : []);
     TR._now = -2; markNow(true);
-    const ta = $('.tl-edit', box); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); autosize(ta); }
+    const ta = $('.tl-edit', box); if (ta) {
+      autosize(ta);
+      const f = document.activeElement;
+      if (!f || !/^(INPUT|SELECT|TEXTAREA)$/.test(f.tagName)) { const at = TR.draft ? TR.draft.at : ta.value.length; ta.focus({ preventScroll: true }); ta.setSelectionRange(at, at); }
+    }
   }
   const autosize = (ta) => { ta.style.height = 'auto'; ta.style.height = Math.min(220, ta.scrollHeight + 2) + 'px'; };
 
@@ -350,7 +372,7 @@
   // changes have been made since, or another case is open, say so instead of undoing something else.
   function undoLast(target) {
     const log = TR.review.log;
-    const undoable = (x) => x.kind === 'voice' || x.kind === 'merge' && x.snap || (x.prev !== undefined && x.key);
+    const undoable = (x) => x.kind === 'voice' || (x.kind === 'merge' || x.kind === 'remove') && x.snap || x.kind === 'notsame' || (x.prev !== undefined && x.key);
     let i = log.length - 1;
     while (i >= 0 && !undoable(log[i])) i--;
     if (i < 0) { C().toast('Nothing to undo'); return false; }
@@ -364,12 +386,13 @@
     for (let j = group.length - 1; j >= 0; j--) {
       const x = group[j];
       log.splice(log.indexOf(x), 1);
-      if (x.kind === 'merge') {
+      if (x.kind === 'notsame') TR.review.dismissed = TR.review.dismissed.filter((k) => k !== x.pair);
+      else if (x.snap) { // people merged, or a person removed
         const sn = x.snap;
         if (!TR.review.people.some((p) => p.id === sn.person.id)) TR.review.people.splice(Math.min(sn.at, TR.review.people.length), 0, sn.person);
         for (const [gk, c] of sn.clusters) if (TR.review.clusters[gk]) TR.review.clusters[gk][c] = sn.person.id;
         for (const [key, ed] of sn.lines) TR.review.lines[key] = ed;
-        for (const key of sn.faces || []) if (TR.review.faces.yes[key]) TR.review.faces.yes[key] = sn.person.id;
+        for (const key of sn.faces || []) if (x.kind === 'remove' || TR.review.faces.yes[key]) TR.review.faces.yes[key] = sn.person.id;
       } else if (x.kind === 'voice') TR.review.clusters[x.gk] = JSON.parse(x.prevClusters);
       else if (x.prev === null) delete TR.review.lines[x.key];
       else TR.review.lines[x.key] = x.prev;
@@ -413,7 +436,7 @@
     TR._batch = null;
     TR.sel.clear(); TR.lastSelIdx = null;
     persist(); afterChange(); refreshSel();
-    C().toast(`${kind} ${lines.length} line${lines.length === 1 ? '' : 's'} · ${window.BCS_KEYS.mod}Z to undo`);
+    C().toast(`${kind} ${lines.length} line${lines.length === 1 ? '' : 's'}. ${window.BCS_KEYS.mod}Z to undo`);
   }
   function bulkAssign(personId) {
     bulk('Reassigned', (l) => mutate(l, 'speaker', displayName(l.person), personId === undefined ? '(detected voice)' : displayName(personId === null ? null : personById(personId)), (t) => { t.person = personId; }, true));
@@ -431,15 +454,15 @@
     const canVoice = !bulkMode && l.cluster != null;
     const counts = new Map();
     for (const x of TR.lines) if (x.person) counts.set(x.person.id, (counts.get(x.person.id) || 0) + 1);
-    const items = TR.review.people.map((p) => `<button class="mi" data-pid="${p.id}"><i style="background:${p.color}"></i><span>${esc(p.name)}</span><em>${counts.get(p.id) || 0}</em></button>`).join('');
+    const items = TR.review.people.map((p) => `<button class="mi" data-pid="${p.id}"><span>${esc(p.name)}</span><em>${counts.get(p.id) || 0}</em></button>`).join('');
     m.innerHTML = `<div class="mh">${bulkMode ? `Assign ${selectedLines().length} lines to…` : 'Who is speaking?'}</div>${items ? `<div class="ml">${items}</div>` : ''}
-      <button class="mi" data-pid="__none"><i style="background:#6b737e"></i><span>Unassigned</span></button>
+      <button class="mi" data-pid="__none"><span>Unassigned</span></button>
       <div class="mnew"><input id="mnew" placeholder="Name a new person…" spellcheck="false"><button class="btn small" data-new>Add</button></div>
       ${canVoice ? `<label class="mchk"><input type="checkbox" id="mall"> <span>Apply to every line from this voice on ${esc(l.cam.shortLabel)}</span></label>` : ''}
       ${bulkMode ? '<button class="mi sub" data-pid="__detected">Use the detected voices again</button>' : (l.override !== undefined && canVoice ? '<button class="mi sub" data-pid="__detected">Use the detected voice again</button>' : '')}`;
     document.body.appendChild(m);
     const r = anchor.getBoundingClientRect();
-    const mw = 260;
+    const mw = 300;
     m.style.left = Math.max(8, Math.min(window.innerWidth - mw - 8, r.left)) + 'px';
     const below = r.bottom + 6, mh = m.offsetHeight;
     m.style.top = (below + mh > window.innerHeight - 8 ? Math.max(8, r.top - mh - 6) : below) + 'px';
@@ -501,7 +524,7 @@
     const cam = S.cams.find((x) => x.id === gid);
     const tk = cam && cam.group.tracks.find((t) => t.index === track);
     const who = realPersonOf(gk, c);
-    return { text: who ? who.name : 'Speaker ' + (c + 1), cam: cam ? cam.shortLabel + (tk && track > 0 ? ' · ' + tk.friendly : '') : '', color: who ? who.color : virtualPerson(gk, c).color };
+    return { text: who ? who.name : 'Speaker ' + (c + 1), cam: cam ? cam.shortLabel + (tk && track > 0 ? ', ' + tk.friendly : '') : '', color: who ? who.color : virtualPerson(gk, c).color };
   }
 
   function matchSuggestions() {
@@ -563,7 +586,12 @@
     const mark = TR.review.log[TR.review.log.length - 1];
     C().toast(pa && pb && pa.id !== pb.id ? `Merged “${pb.name}” into “${pa.name}”` : 'Matched', 8000, mark ? { label: 'Undo', fn: () => undoLast(mark) } : undefined);
   }
-  function dismissMatch(s) { TR.review.dismissed.push(s.k); persist(); fillPeople(); }
+  function dismissMatch(s) {
+    const A = nodeLabel(s.a), B = nodeLabel(s.b), entry = { at: Date.now(), kind: 'notsame', key: '', t: 0, cam: '', from: '', to: `${A.text} (${A.cam}) and ${B.text} (${B.cam})`, pair: s.k };
+    TR.review.dismissed.push(s.k); TR.review.log.push(entry);
+    persist(); fillPeople();
+    C().toast('Marked as not the same person', 8000, { label: 'Undo', fn: () => undoLast(entry) });
+  }
   function hearMatch(s) {
     const S = C().S, l = s.example; if (!l) return;
     S.engine.seek(Math.max(0, lineT(l) - 1), { precise: true });
@@ -576,8 +604,7 @@
     const rows = voiceRows();
     const named = TR.review.people;
     const ms = matchSuggestions();
-    const head = $('#tr-people-sum');
-    if (head) head.textContent = rows.length ? `${named.length} named · ${rows.filter((r) => r.person && r.person.auto).length} unnamed${ms.length ? ` · ${ms.length} to match` : ''}` : 'No voices yet';
+    const btn = $('#tr-people-btn'); if (btn) { btn.textContent = ms.length ? `People, ${ms.length} to match` : 'People'; btn.title = rows.length ? `${named.length} named, ${rows.filter((r) => r.person && r.person.auto).length} unnamed` : 'No voices yet'; }
     box.hidden = !TR.peopleOpen;
     if (!TR.peopleOpen) return;
     const personOpts = (selfId) => named.filter((p) => p.id !== selfId).map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
@@ -589,8 +616,8 @@
         const [ga, ca] = parseNode(s.a), [gb, cb] = parseNode(s.b);
         const neither = !realPersonOf(ga, ca) && !realPersonOf(gb, cb);
         h += `<div class="ms" data-k="${esc(s.k)}">
-          <div class="ms-pair"><span class="ms-v"><i style="background:${A.color}"></i><b>${esc(A.text)}</b><em>${esc(A.cam)}</em></span><span class="ms-eq">=</span><span class="ms-v"><i style="background:${B.color}"></i><b>${esc(B.text)}</b><em>${esc(B.cam)}</em></span></div>
-          <div class="ms-meta"><span class="badge ${s.strong ? 'good' : 'warn'}">${s.strong ? 'Strong' : 'Possible'}</span><span>heard together on ${s.n} lines${s.mixed ? ' · may be a mix of people' : ''}</span></div>
+          <div class="ms-pair"><span class="ms-v"><b>${esc(A.text)}</b><em>${esc(A.cam)}</em></span><span class="ms-eq">=</span><span class="ms-v"><b>${esc(B.text)}</b><em>${esc(B.cam)}</em></span></div>
+          <div class="ms-meta"><span class="badge ${s.strong ? 'good' : 'warn'}">${s.strong ? 'Strong' : 'Possible'}</span><span>heard together on ${s.n} lines${s.mixed ? ', may be a mix of people' : ''}</span></div>
           <div class="ms-tools">${neither ? '<input class="ms-name" placeholder="Name (optional)" spellcheck="false">' : ''}<button class="btn small primary" data-ms="yes">Same person</button><button class="btn small ghost" data-ms="no">Not the same</button><button class="btn small ghost" data-ms="hear">Hear</button></div></div>`;
       }
       if (ms.length > 6 && !TR.showAllMatches) h += `<button class="linkbtn" id="ms-more" style="margin:4px 0 6px">Show ${ms.length - 6} more</button>`;
@@ -599,8 +626,8 @@
       h += '<div class="pp-title">People</div>';
       for (const p of named) {
         const n = TR.lines.filter((x) => x.person && x.person.id === p.id).length;
-        h += `<div class="pp" data-pid="${p.id}"><i style="background:${p.color}"></i><input class="pp-name" value="${esc(p.name)}" spellcheck="false" aria-label="Name"><span class="pp-n">${n} line${n === 1 ? '' : 's'}</span>
-          ${named.length > 1 ? `<select class="pp-merge" title="Same person as…"><option value="">Merge…</option>${personOpts(p.id)}</select>` : ''}<button class="icon-btn pp-del" title="Remove this person (their lines become unassigned)">×</button></div>`;
+        h += `<div class="pp" data-pid="${p.id}"><input class="pp-name" value="${esc(p.name)}" spellcheck="false" aria-label="Name"><span class="pp-n">${n} line${n === 1 ? '' : 's'}</span>
+          ${named.length > 1 ? `<select class="select pp-merge" title="Same person as…"><option value="">Merge…</option>${personOpts(p.id)}</select>` : ''}<button class="btn ghost pp-del" title="Remove this person (their lines become unassigned)">Remove</button></div>`;
       }
     }
     h += '<div class="pp-title">Detected voices</div>';
@@ -609,11 +636,11 @@
       const p = r.person;
       const mins = r.cl.sec >= 90 ? Math.round(r.cl.sec / 60) + ' min' : r.cl.sec + ' s';
       h += `<div class="pv" data-gk="${r.gk}" data-c="${r.cl.c}">
-        <div class="pv-top"><i style="background:${p ? p.color : '#6b737e'}"></i><span class="pv-name">${esc(p ? displayName(p) : 'Unassigned')}</span><span class="pv-n">${r.lineCount} line${r.lineCount === 1 ? '' : 's'} · ${mins}</span></div>
-        <div class="pv-sub">${esc(r.cam.shortLabel)}${r.tk ? ' · ' + esc(r.tk.friendly) : ''}</div>
+        <div class="pv-top"><span class="pv-name">${esc(p ? displayName(p) : 'Unassigned')}</span><span class="pv-n">${r.lineCount} line${r.lineCount === 1 ? '' : 's'}, ${mins}</span></div>
+        <div class="pv-sub">${esc(r.cam.shortLabel)}${r.tk ? ', ' + esc(r.tk.friendly) : ''}</div>
         <div class="pv-tools">
           <input class="pv-input" placeholder="${p && !p.auto ? esc(p.name) : 'Name this voice'}" spellcheck="false">
-          <select class="pv-same" title="Same person as…"><option value="">Same as…</option>${named.map((x) => `<option value="${x.id}" ${p && p.id === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="__none">Unassigned</option></select>
+          <select class="select pv-same" title="Same person as…"><option value="">Same as…</option>${named.map((x) => `<option value="${x.id}" ${p && p.id === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="__none">Unassigned</option></select>
           <button class="btn small ghost pv-hear" title="Jump to where this voice talks">Hear</button></div>
       </div>`;
     }
@@ -663,16 +690,24 @@
     if (!p) { p = { id: newId(), name, color: PALETTE[TR.review.people.length % PALETTE.length] }; TR.review.people.push(p); persist(); }
     return p;
   }
+  // Everything that carries this person's name, so that taking it away can be undone.
+  function snapPerson(id) {
+    const R = TR.review, at = R.people.findIndex((p) => p.id === id), yes = (R.faces || {}).yes || {};
+    return {
+      person: JSON.parse(JSON.stringify(R.people[at])), at,
+      clusters: Object.keys(R.clusters).flatMap((gk) => Object.keys(R.clusters[gk]).filter((c) => R.clusters[gk][c] === id).map((c) => [gk, c])),
+      lines: Object.entries(R.lines).filter(([, ed]) => ed.person === id || (ed.parts || []).some((p) => p.person === id)).map(([key, ed]) => [key, JSON.parse(JSON.stringify(ed))]),
+      faces: Object.keys(yes).filter((k) => yes[k] === id),
+    };
+  }
   function mergePeople(fromId, intoId) {
     const from = personById(fromId), into = personById(intoId); if (!from || !into || fromId === intoId) return;
-    const snap = { person: JSON.parse(JSON.stringify(from)), at: TR.review.people.findIndex((p) => p.id === fromId), clusters: [], lines: [] };
-    for (const gk of Object.keys(TR.review.clusters)) for (const c of Object.keys(TR.review.clusters[gk])) if (TR.review.clusters[gk][c] === fromId) { snap.clusters.push([gk, c]); TR.review.clusters[gk][c] = intoId; }
-    for (const [key, ed] of Object.entries(TR.review.lines)) {
-      if (ed.person === fromId || (ed.parts && ed.parts.some((p) => p.person === fromId))) snap.lines.push([key, JSON.parse(JSON.stringify(ed))]);
+    const snap = snapPerson(fromId);
+    for (const [gk, c] of snap.clusters) TR.review.clusters[gk][c] = intoId;
+    for (const ed of Object.values(TR.review.lines)) {
       if (ed.person === fromId) ed.person = intoId; if (ed.parts) ed.parts.forEach((p) => { if (p.person === fromId) p.person = intoId; });
     }
-    const F = TR.review.faces;
-    if (F) { snap.faces = Object.keys(F.yes).filter((k) => F.yes[k] === fromId); for (const k of snap.faces) F.yes[k] = intoId; }
+    for (const k of snap.faces) TR.review.faces.yes[k] = intoId;
     TR.review.people = TR.review.people.filter((p) => p.id !== fromId);
     const entry = { at: Date.now(), kind: 'merge', key: '', t: 0, cam: '', from: from.name, to: into.name, snap, batch: TR._batch || undefined };
     TR.review.log.push(entry);
@@ -681,11 +716,15 @@
   }
   function removePerson(id) {
     const p = personById(id); if (!p) return;
+    const snap = snapPerson(id), n = TR.lines.filter((l) => l.person && l.person.id === id).length;
     for (const gk of Object.keys(TR.review.clusters)) for (const c of Object.keys(TR.review.clusters[gk])) if (TR.review.clusters[gk][c] === id) delete TR.review.clusters[gk][c];
     for (const ed of Object.values(TR.review.lines)) { if (ed.person === id) delete ed.person; if (ed.parts) ed.parts.forEach((q) => { if (q.person === id) delete q.person; }); }
     const F = TR.review.faces; if (F) for (const k of Object.keys(F.yes)) if (F.yes[k] === id) delete F.yes[k];
     TR.review.people = TR.review.people.filter((x) => x.id !== id);
+    const lines = `${n} line${n === 1 ? '' : 's'}`, entry = { at: Date.now(), kind: 'remove', key: '', t: 0, cam: '', from: p.name, to: `Name taken off ${lines}`, snap };
+    TR.review.log.push(entry);
     persist(); afterChange();
+    C().toast(`Removed “${p.name}” from ${lines}`, 10000, { label: 'Undo', fn: () => undoLast(entry) });
   }
   function hearVoice(gk, c) {
     const S = C().S;
@@ -706,23 +745,23 @@
     const expected = TR.data.expected || 0, have = (TR.data.tracks || []).length;
     let h = '';
     if (!st.engine) {
-      h = `<div class="card"><h4>Transcription isn’t set up yet</h4><p class="hint">The local speech engine isn’t installed on this computer. Nothing is sent anywhere — recognition runs entirely on this computer once it is.</p></div>`;
+      h = `<div class="card"><h4>Transcription isn’t set up yet</h4><p class="hint">The local speech engine isn’t installed on this computer. Once it is, recognition runs entirely on this computer and nothing is sent anywhere.</p></div>`;
     } else if (!st.model) {
       const m = TR.model;
       h = `<div class="card"><h4>Download the speech model</h4><p class="hint">One-time download (about ${st.modelSizeMB} MB). After that, transcription works offline and nothing leaves this computer.</p>
         ${m && m.state === 'downloading' ? `${P.html('model')}` : `<button class="btn small primary" id="tr-dl">Download model</button>`}
-        ${m && m.state === 'error' ? `<p class="hint" style="color:var(--bad);margin-top:8px">${esc(m.error)}</p>` : ''}</div>`;
+        ${m && m.state === 'error' ? `<p class="bad" style="margin-top:8px">${esc(m.error)}</p>` : ''}</div>`;
     } else if (TR.running) {
       const S = C().S;
       const names = Object.values(TR.progress).filter((p) => p.state === 'running').map((p) => { const c = S.cams.find((x) => x.id === p.groupId); return c ? c.shortLabel : ''; }).join(', ');
       h = `<div class="card"><h4>Transcribing…</h4>${P.html('transcript')}
-        <div class="row" style="margin-top:10px"><span class="hint">${esc(names || (TR.queued ? 'waiting for another case to finish' : 'starting'))}${(() => { const d = Object.values(TR.progress).filter((p) => p.state === 'running' && p.device).map((p) => p.device)[0]; return d ? ' · on the ' + esc(d.starting ? d.name : d.gpu ? 'graphics card' : 'processor') : ''; })()}</span><button class="btn small" id="tr-cancel">Stop</button></div>
+        <div class="row" style="margin-top:10px"><span class="hint">${esc(names || (TR.queued ? 'waiting for another case to finish' : 'starting'))}${(() => { const d = Object.values(TR.progress).filter((p) => p.state === 'running' && p.device).map((p) => p.device)[0]; return d ? ', on the ' + esc(d.starting ? d.name : d.gpu ? 'graphics card' : 'processor') : ''; })()}</span><button class="btn small" id="tr-cancel">Stop</button></div>
         <p class="hint" style="margin:8px 0 0">You can keep watching. Finished cameras appear below as they complete.</p>${autoRow()}</div>`;
     } else if (have < expected) {
       const mins = TR.data.audioMinutes || 0;
       h = `<div class="card"><h4>${have ? 'Finish the transcript' : 'Create a transcript'}</h4><p class="hint">Turns what each camera heard into searchable text on the shared timeline, and works out who is speaking. About ${mins} minutes of audio; ${(() => { const mac = bcs.platform === 'darwin'; const lo = Math.max(2, Math.round(mins / (mac ? 40 : 6))), hi = Math.max(5, Math.round(mins / (mac ? 14 : 2))); return mac ? `usually ${lo}–${hi} minutes on this computer` : st.gpu ? `roughly ${lo}–${hi} minutes on the processor alone, usually less when the graphics card can be used (a rough guess for this computer, not measured)` : `roughly ${lo}–${hi} minutes, depending on your processor (a rough guess for this computer, not measured)`; })()}. Runs locally.</p>
         ${st.gpuFailed ? `<p class="hint" style="margin:0 0 10px">The graphics card could not be used for transcription, so the processor is being used instead.</p>` : ''}
-        <button class="btn small primary" id="tr-go">${have ? 'Continue' : 'Generate transcript'}</button>${TR.error ? `<p class="hint" style="color:var(--bad);margin:8px 0 0">${esc(TR.error)}</p>` : ''}${autoRow()}</div>`;
+        <button class="btn small primary" id="tr-go">${have ? 'Continue' : 'Generate transcript'}</button>${TR.error ? `<p class="bad" style="margin-top:8px">${esc(TR.error)}</p>` : ''}${autoRow()}</div>`;
     }
     // speaker detection card
     const spkHave = Object.keys(TR.spk).length;
@@ -735,7 +774,7 @@
         h += `<div class="card"><h4>Downloading speaker models…</h4>${P.html('spkModel')}</div>`;
       } else {
         h += `<div class="card"><h4>Identify who is speaking</h4><p class="hint">Detects the different voices on each camera so lines can be labeled by speaker. ${ss.ready ? '' : 'One-time download of two small models (about 70 MB). '}Runs locally. You can name the voices and correct any line afterwards.</p>
-          <button class="btn small primary" id="spk-go">${ss.ready ? 'Identify speakers' : 'Download and identify'}</button>${TR.spkError ? `<p class="hint" style="color:var(--bad);margin:8px 0 0">${esc(TR.spkError)}</p>` : ''}</div>`;
+          <button class="btn small primary" id="spk-go">${ss.ready ? 'Identify speakers' : 'Download and identify'}</button>${TR.spkError ? `<p class="bad" style="margin-top:8px">${esc(TR.spkError)}</p>` : ''}</div>`;
       }
     }
     if (!TR.running && have && TR.leftOut) h += `<div class="card"><h4>Some lines were left out</h4><p class="hint">An earlier version of this app left up to ${TR.leftOut} line${TR.leftOut === 1 ? '' : 's'} out of this transcript because they looked like noise: short phrases such as “thank you”, and the same line repeated in a row. Transcribe those recordings again to see them, marked “Check audio”. Your corrections carry over when the other lines come out the same; if they don’t, the corrections stay saved but are hidden.</p><button class="btn small primary" id="tr-redo">Transcribe again</button></div>`;
@@ -809,6 +848,8 @@
     if (TR.flaggedHidden) out.push(`NOT INCLUDED: ${TR.flaggedHidden} line(s) that may be noise were hidden when this was exported.`);
     if (TR.leftOut) out.push(`NOT INCLUDED: an earlier version of the app left out up to ${TR.leftOut} line(s) that looked like noise. Transcribe again to see them.`);
     if ((S.project.skipped || []).length) out.push(`NOT INCLUDED: items in the case folder that could not be opened: ${S.project.skipped.map((x) => x.name).join('; ')}`);
+    const unheard = S.project.groups.flatMap((g) => (g.skippedAudio || []).map((a) => `${a.friendly} in ${a.file}`));
+    if (unheard.length) out.push(`NOT INCLUDED: sound tracks this app could not read: ${unheard.join('; ')}`);
     out.push('');
     for (const l of TR.lines) {
       if (l.deleted) continue;
@@ -880,13 +921,13 @@
     const names = [...new Set(rows.map((r) => LANGS[r.lang] || r.lang))].join(', ');
     const opts = (v) => Object.entries(LANGS).map(([k, n]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${n}</option>`).join('');
     const heard = (r) => { const t = (TR.data.tracks || []).find((x) => gkey(x.groupId, x.track) === r.gk); return r.lang === 'auto' && t && t.heard ? ` <em>heard as ${esc(LANGS[t.heard] || t.heard)}</em>` : ''; };
-    box.innerHTML = `<button class="people-bar" id="lg-btn"><span>Language</span><span class="hint">${esc(names)}</span><span class="chev ${TR.langOpen ? 'open' : ''}">›</span></button>${TR.langOpen ? `<div class="people">
+    box.innerHTML = `<div class="row" style="min-height:36px"><span>Language spoken: ${esc(names)}</span><button class="btn ghost" id="lg-btn" aria-expanded="${!!TR.langOpen}">${TR.langOpen ? 'Close' : 'Change'}</button></div>${TR.langOpen ? `<div>
       <p class="hint" style="margin-top:0">Choose the language spoken on each microphone, then transcribe it. Each language keeps its own transcript and corrections, so you can switch back. Words are written in the language spoken and are not translated. Automatic picks one language for the whole recording.</p>
       <p class="hint">Hmong, Karen and Oromo are not supported. Have a qualified interpreter check anything you plan to rely on.</p>
-      ${rows.map((r) => `<div class="lg-row"><span>${C().ctab(r.cam, true)} ${esc(r.cam.shortLabel)}<em> ${esc(r.tk.friendly)}</em>${heard(r)}</span><select data-gk="${r.gk}" ${TR.running ? 'disabled' : ''}>${opts(r.lang)}</select></div>`).join('')}</div>` : ''}`;
+      ${rows.map((r) => `<div class="lg-row"><span>${esc(r.cam.shortLabel)}<em> ${esc(r.tk.friendly)}</em>${heard(r)}</span><select class="select" data-gk="${r.gk}" ${TR.running ? 'disabled' : ''}>${opts(r.lang)}</select></div>`).join('')}</div>` : ''}`;
     $('#lg-btn').onclick = () => { TR.langOpen = !TR.langOpen; fillLangs(); };
     $$('select[data-gk]', box).forEach((s) => { s.onchange = async () => {
-      TR.editing = null; TR.sel.clear();
+      TR.sel.clear();
       await window.BCS.notes.setLangs({ ...(window.BCS.notes.N.langs || {}), [s.dataset.gk]: s.value });
       await load(); C().renderPanel();
     }; });
@@ -897,48 +938,59 @@
     const log = TR.review.log.filter((e) => e.kind !== 'person').slice(-60).reverse();
     if (!log.length) return '<div class="hint">No edits yet.</div>';
     const when = (t) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-    const label = { text: 'Edited text', speaker: 'Changed speaker', voice: 'Named a voice', delete: 'Deleted line', restore: 'Restored line', split: 'Split line', unsplit: 'Rejoined line', revert: 'Reverted to machine text', merge: 'Merged people', face: 'Reviewed a face' };
-    return log.map((e) => `<div class="hl"><div class="hl-top"><b>${label[e.kind] || e.kind}</b><span>${when(e.at)}</span></div>${e.t ? `<div class="hint">${C().hms(e.t)} · ${esc(e.cam)}</div>` : ''}${e.from || e.to ? `<div class="hl-diff">${e.from ? `<s>${esc(e.from).slice(0, 140)}</s>` : ''}${e.to ? `<span>${esc(e.to).slice(0, 140)}</span>` : ''}</div>` : ''}</div>`).join('');
+    const label = { text: 'Edited text', speaker: 'Changed speaker', voice: 'Named a voice', delete: 'Deleted line', restore: 'Restored line', split: 'Split line', unsplit: 'Rejoined line', revert: 'Reverted to machine text', merge: 'Merged people', remove: 'Removed a person', notsame: 'Marked as not the same person', face: 'Reviewed a face' };
+    return log.map((e) => `<div class="hl"><div class="hl-top"><b>${label[e.kind] || e.kind}</b><span>${when(e.at)}</span></div>${e.t ? `<div class="hint">${C().tm(e.t)}, ${esc(e.cam)}</div>` : ''}${e.from || e.to ? `<div class="hl-diff">${e.from ? `<s>${esc(e.from).slice(0, 140)}</s>` : ''}${e.to ? `<span>${esc(e.to).slice(0, 140)}</span>` : ''}</div>` : ''}</div>`).join('');
   }
 
   // ---------- the panel ----------
   function panel(p) {
     const S = C().S;
     S.tr = TR;
-    p.innerHTML = `<div class="tr-head"><div class="section-label">Transcript</div><div class="tr-tools"><label class="follow"><button class="toggle ${TR.follow ? 'on' : ''}" id="tr-follow" aria-label="Follow playback"></button><span>Follow</span></label><button class="btn small ghost" id="tr-undo" title="Undo the last edit (${window.BCS_KEYS.mod}Z)">Undo</button><button class="btn small ghost" id="tr-export" ${TR.lines.length ? '' : 'disabled'}>Text…</button><button class="btn small ghost" id="tr-word" title="Save the whole transcript as a Word document" ${TR.lines.length ? '' : 'disabled'}>Word…</button></div></div>
+    const has = TR.lines.length > 0, sw = (id, on, text) => `<label class="follow"><button class="toggle ${on ? 'on' : ''}" id="${id}" aria-label="${text}" aria-pressed="${!!on}"></button><span>${text}</span></label>`;
+    p.innerHTML = `${has ? `<div class="bar-row"><input id="tr-q" class="search" type="search" placeholder="Search transcript" aria-label="Search words or speakers" value="${esc(TR.q)}" spellcheck="false">
+        <button class="btn ghost ${TR.peopleOpen ? 'on' : ''}" id="tr-people-btn" aria-expanded="${!!TR.peopleOpen}">People</button><button class="btn ghost ${TR.optsOpen ? 'on' : ''}" id="tr-opts-btn" aria-expanded="${!!TR.optsOpen}">Options</button>
+        <button class="btn ghost" id="tr-word" title="Save the whole transcript as a Word document">Export to Word</button></div>
+      <div id="tr-people" class="drawer sticky" hidden></div>
+      <div id="tr-opts" class="drawer sticky" ${TR.optsOpen ? '' : 'hidden'}>
+        ${sw('tr-follow', TR.follow, 'Keep the current line in view')}${sw('tr-rep', TR.hideRepeats, 'Combine a line heard on several cameras')}
+        <div class="hint" style="margin-top:6px">Lines from</div>
+        <div class="tr-chips">${S.cams.filter((c) => (TR.data.tracks || []).some((t) => t.groupId === c.id)).map((c) => `<button class="chipbtn ${TR.off.has(c.id) ? '' : 'on'}" data-cam="${c.id}" aria-pressed="${!TR.off.has(c.id)}">${esc(c.shortLabel)}</button>`).join('')}</div>
+        <div id="tr-langs"></div>
+        <div class="acts" style="margin-top:8px"><button class="btn ghost" id="tr-undo" title="${window.BCS_KEYS.mod}Z">Undo last edit</button><button class="btn ghost" id="tr-export">Save as text…</button></div></div>` : ''}
       <div id="tr-status"></div>
-      <div id="tr-langs" class="tr-langs"></div>
-      <div class="tr-controls" ${TR.lines.length ? '' : 'hidden'}>
-        <input id="tr-q" class="search" type="search" placeholder="Search words or speakers" value="${esc(TR.q)}" spellcheck="false">
-        <div class="tr-chips">${S.cams.filter((c) => (TR.data.tracks || []).some((t) => t.groupId === c.id)).map((c) => `<button class="chipbtn ${TR.off.has(c.id) ? '' : 'on'}" data-cam="${c.id}" style="--cam:${c.color}">${C().ctab(c, true)}${esc(c.shortLabel)}</button>`).join('')}</div>
-        <div class="row"><span class="hint" id="tr-count"></span><label class="follow"><button class="toggle ${TR.hideRepeats ? 'on' : ''}" id="tr-rep" aria-label="Combine repeats"></button><span>Combine repeats</span></label></div>
-        <button class="people-bar" id="tr-people-btn"><span>People</span><span class="hint" id="tr-people-sum"></span><span class="chev ${TR.peopleOpen ? 'open' : ''}">›</span></button>
-        <div id="tr-people" class="people" hidden></div>
-      </div>
+      ${has ? '' : '<div id="tr-langs"></div>'}
+      <p class="hint tr-count" id="tr-count" hidden></p>
       <div id="tr-list" class="tr-list"></div>
-      <div id="tr-selbar" class="selbar" hidden><span id="tr-selcount"></span><span class="grow"></span><button class="btn small" id="sel-word" title="Save the selected lines, with page and line cites">Word…</button><button class="btn small" id="sel-assign">Speaker…</button><button class="btn small ghost" id="sel-delete">Delete</button><button class="btn small ghost" id="sel-clear">Clear</button></div>
-      ${TR.lines.length || TR.flagged ? `<div class="tr-foot"><div class="row"><label class="follow"><button class="toggle ${TR.showDeleted ? 'on' : ''}" id="tr-deleted" aria-label="Show deleted lines"></button><span>Show deleted lines</span></label>${TR.flagged ? `<label class="follow"><button class="toggle ${TR.showFlagged ? 'on' : ''}" id="tr-flagged" aria-label="Show possible noise"></button><span>Show possible noise (${TR.flagged})</span></label>` : ''}<button class="linkbtn" id="tr-hist">Edit history</button></div>
+      <div id="tr-selbar" class="selbar" hidden><span id="tr-selcount"></span><span class="grow"></span><button class="btn ghost" id="sel-word" title="Save the selected lines, with page and line cites">Word…</button><button class="btn ghost" id="sel-assign">Speaker…</button><button class="btn ghost" id="sel-delete">Delete</button><button class="btn ghost" id="sel-clear">Clear</button></div>
+      ${TR.lines.length || TR.flagged ? `<div class="tr-foot">${sw('tr-deleted', TR.showDeleted, 'Show deleted lines')}${TR.flagged ? sw('tr-flagged', TR.showFlagged, `Show possible noise (${TR.flagged})`) : ''}<button class="btn ghost" id="tr-hist">Edit history</button>
         <div id="tr-history" class="history" hidden></div>
-        <div class="hint" style="margin-top:10px">Machine-generated and imperfect, especially in noise. Faded words are low-confidence. Double-click any line to correct it. ${window.BCS_KEYS.mod === '⌘' ? '⌘' : 'Ctrl'}-click or Shift-click lines to select several, then reassign them together or save them to Word with cites. Your corrections are kept separately and the original text is never overwritten. Always check against the audio.</div></div>` : ''}`;
+        <p class="hint" style="margin-top:10px">Machine-generated and imperfect, especially in noise. Underlined words are low-confidence. Double-click any line to correct it. ${window.BCS_KEYS.mod === '⌘' ? '⌘' : 'Ctrl'}-click or Shift-click lines to select several, then reassign them together or save them to Word with cites. Your corrections are kept separately and the original text is never overwritten. Always check against the audio.</p></div>` : ''}`;
     fillStatus(); fillLangs(); fillList(); fillPeople(); refreshSel();
-    $('#tr-word').onclick = () => exportWord(null);
+    const on = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
+    on('#tr-word', () => exportWord(null));
     $('#sel-word').onclick = () => exportWord(selectedLines());
     $('#sel-assign').onclick = (e) => openMenu(null, e.currentTarget, true);
     $('#sel-delete').onclick = bulkDelete;
     $('#sel-clear').onclick = clearSel;
-    $('#tr-follow').onclick = () => { TR.follow = !TR.follow; $('#tr-follow').classList.toggle('on', TR.follow); markNow(true); };
-    $('#tr-undo').onclick = () => undoLast();
-    $('#tr-export').onclick = async () => { const f = await bcs.invoke('transcript:export', `Transcript - ${S.project.name}.txt`, exportText()); if (f) C().toast('Transcript saved'); };
+    on('#tr-follow', () => { TR.follow = !TR.follow; $('#tr-follow').classList.toggle('on', TR.follow); markNow(true); });
+    on('#tr-undo', () => undoLast());
+    on('#tr-export', async () => { const f = await bcs.invoke('transcript:export', `Transcript - ${S.project.name}.txt`, exportText()); if (f) C().toast('Transcript saved'); });
     const q = $('#tr-q'); if (q) q.oninput = C().debounce(() => { TR.q = q.value; fillList(); }, 160);
     $$('.chipbtn', p).forEach((b) => { b.onclick = () => { const id = b.dataset.cam; TR.off.has(id) ? TR.off.delete(id) : TR.off.add(id); b.classList.toggle('on', !TR.off.has(id)); fillList(); }; });
-    $('#tr-rep').onclick = () => { TR.hideRepeats = !TR.hideRepeats; $('#tr-rep').classList.toggle('on', TR.hideRepeats); buildLines(); fillList(); };
-    const pb = $('#tr-people-btn'); if (pb) pb.onclick = () => { TR.peopleOpen = !TR.peopleOpen; $('.chev', pb).classList.toggle('open', TR.peopleOpen); fillPeople(); };
+    on('#tr-rep', () => { TR.hideRepeats = !TR.hideRepeats; $('#tr-rep').classList.toggle('on', TR.hideRepeats); buildLines(); fillList(); });
+    const drawer = (which) => { // one at a time
+      TR.peopleOpen = which === 'people' && !TR.peopleOpen; TR.optsOpen = which === 'opts' && !TR.optsOpen;
+      for (const [id, open] of [['#tr-people-btn', TR.peopleOpen], ['#tr-opts-btn', TR.optsOpen]]) { $(id).classList.toggle('on', open); $(id).setAttribute('aria-expanded', String(open)); }
+      $('#tr-opts').hidden = !TR.optsOpen; fillPeople();
+    };
+    on('#tr-people-btn', () => drawer('people')); on('#tr-opts-btn', () => drawer('opts'));
     const dl = $('#tr-deleted'); if (dl) dl.onclick = () => { TR.showDeleted = !TR.showDeleted; dl.classList.toggle('on', TR.showDeleted); buildLines(); fillList(); };
     const fl = $('#tr-flagged'); if (fl) fl.onclick = () => { TR.showFlagged = !TR.showFlagged; fl.classList.toggle('on', TR.showFlagged); buildLines(); fillList(); };
     const hb = $('#tr-hist'); if (hb) hb.onclick = () => { const h = $('#tr-history'); h.hidden = !h.hidden; if (!h.hidden) h.innerHTML = historyHtml(); };
 
     const list = $('#tr-list');
     list.onclick = (e) => {
+      const mk = e.target.closest('[data-mark]'); if (mk) { window.BCS.notes.jumpTo(mk.dataset.mark); return; }
       const row = e.target.closest('.tl'); if (!row) return;
       const l = TR.vis[parseInt(row.dataset.i, 10)]; if (!l) return;
       const act = e.target.closest('[data-act]');
@@ -951,13 +1003,15 @@
         const a = act.dataset.act;
         if (a === 'speaker') return openMenu(l, act);
         if (a === 'edit') return startEdit(l);
+        if (a === 'replay') return replay(l);
+        if (a === 'toggle') return C().S.engine.toggle();
         const ta = $('.tl-edit', row);
         if (a === 'save') { finishEdit(l, ta.value); return; }
         if (a === 'cancel') { cancelEdit(); return; }
-        if (a === 'split') { const idx = ta.selectionStart; const text = ta.value; if (splitLine(l, text, idx)) TR.editing = null; return; }
-        if (a === 'delete') { TR.editing = null; deleteLine(l); return; }
-        if (a === 'revert') { TR.editing = null; revertLine(l); return; }
-        if (a === 'unsplit') { TR.editing = null; unsplit(l); return; }
+        if (a === 'split') { const idx = ta.selectionStart; const text = ta.value; if (splitLine(l, text, idx)) { endEdit(); afterChange(); } return; }
+        if (a === 'delete') { endEdit(); deleteLine(l); return; }
+        if (a === 'revert') { endEdit(); revertLine(l); return; }
+        if (a === 'unsplit') { endEdit(); unsplit(l); return; }
         return;
       }
       if (e.target.closest('.tl-edit')) return;
@@ -970,15 +1024,51 @@
       const row = ta.closest('.tl'); const l = TR.vis[parseInt(row.dataset.i, 10)];
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); finishEdit(l, ta.value); }
       else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
+      else if ((e.metaKey || e.ctrlKey) && !e.altKey && /^[jk]$/i.test(e.key)) { e.preventDefault(); if (/j/i.test(e.key)) replay(l); else C().S.engine.toggle(); }
       e.stopPropagation();
     };
-    list.oninput = (e) => { if (e.target.classList.contains('tl-edit')) autosize(e.target); };
+    // kept as it is typed, so a redraw of the list or another tab never loses it
+    const keep = (e) => { const ta = e.target; if (TR.draft && ta.classList && ta.classList.contains('tl-edit')) { TR.draft.text = ta.value; TR.draft.at = ta.selectionStart; } };
+    list.oninput = (e) => { keep(e); if (e.target.classList.contains('tl-edit')) autosize(e.target); };
+    list.onkeyup = keep; list.onmouseup = keep;
+    // the buttons under the text don't take the cursor out of it
+    list.onmousedown = (e) => { if (e.target.closest('.tl-edit-bar, .tl-edit-keys')) e.preventDefault(); };
     $('#panel').onwheel = () => { TR.lastScroll = Date.now(); };
   }
 
-  function startEdit(l) { TR.editing = editKeyOf(l); const keep = TR.q; fillList(); TR.q = keep; }
-  function cancelEdit() { TR.editing = null; fillList(); }
-  function finishEdit(l, text) { TR.editing = null; const before = TR.review.log.length; saveText(l, text); if (TR.review.log.length === before) fillList(); }
+  // ---------- the correction being typed ----------
+  const unfinished = new Map(); // case -> draft, for a case that was left in the middle of a correction
+  const dirty = () => !!TR.draft && TR.draft.text !== TR.draft.was;
+  function endEdit() { TR.editing = null; TR.draft = null; }
+  function startEdit(l) {
+    const key = editKeyOf(l);
+    if (TR.editing && TR.editing !== key && dirty() && TR.allLines.some((x) => editKeyOf(x) === TR.editing)) {
+      const row = $('#tr-list .tl.editing');
+      if (row) { row.scrollIntoView({ block: 'center' }); $('.tl-edit', row).focus(); }
+      C().toast('Save or cancel this correction before you start another.');
+      return;
+    }
+    TR.editing = key; TR.draft = { key, was: l.text, text: l.text, at: l.text.length };
+    fillList();
+  }
+  // The line under a correction can change or go away when its transcript is made again. Never put the words on another line.
+  function checkDraft() {
+    if (!TR.draft) return;
+    const l = TR.allLines.find((x) => editKeyOf(x) === TR.editing);
+    if (l && l.text === TR.draft.was) return;
+    const { text } = TR.draft, lost = dirty();
+    endEdit();
+    const ta = $('#tr-list .tl-edit'); if (ta) ta.blur(); // lets the list be redrawn now
+    if (lost) C().toast(`The line you were correcting has changed, so your words were not saved: “${text}”`, 30000, { label: 'Copy', fn: () => navigator.clipboard.writeText(text) });
+  }
+  function replay(l) {
+    const S = C().S;
+    if (S.engine.activeId !== l.camId) C().selectCam(l.camId);
+    S.engine.seek(Math.max(0, lineT(l) - 1), { precise: true }); // timestamps are good to about a second
+    S.engine.play();
+  }
+  function cancelEdit() { endEdit(); fillList(); }
+  function finishEdit(l, text) { if (!TR.draft) return; endEdit(); const before = TR.review.log.length; saveText(l, text); if (TR.review.log.length === before) fillList(); }
 
   // ---------- events ----------
   // Redraw the tab, but never while something is being typed there: that text would be lost. It is redrawn afterwards.
@@ -991,8 +1081,6 @@
     C().renderPanel();
   }
 
-  // Work goes on for a case that is no longer on screen; its messages are not about this one.
-  const isOpen = (m) => { const p = C().S.project; return !!p && (!m.projectId || m.projectId === p.id); };
   bcs.on('transcript:progress', async (m) => {
     const S = C().S; if (!isOpen(m)) return;
     if (m.state === 'queued') TR.queued = true;
@@ -1040,5 +1128,5 @@
   });
 
   window.BCS = window.BCS || {};
-  window.BCS.transcript = { reset, load, autoStart, flush, panel, markNow, TR, buildLines, exportText, exportWord, wordModel, fillLangs, mergePeople, undoLast, persist, personNamed };
+  window.BCS.transcript = { reset, load, autoStart, flush, panel, markNow, TR, buildLines, exportText, exportWord, wordModel, fillLangs, fillList, mergePeople, undoLast, persist, personNamed };
 })();

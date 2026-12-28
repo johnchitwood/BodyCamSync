@@ -21,24 +21,18 @@
 
     <!-- Welcome -->
     <section id="view-welcome" class="view">
-      <div class="welcome">
-        <div class="wordmark">BodyCamSync</div>
-        <h1>Every camera on one clock.</h1>
-        <p class="lede">Open a folder of body camera and in-car video. The cameras are lined up by their audio, then you can play them together and switch the view or the sound with a click.</p>
-
-        <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose a folder of videos">
-          <div class="drop-icon" id="drop-icon"></div>
-          <div class="drop-title">Drop a folder or video files here</div>
-          <div class="drop-sub">or <span class="link">choose a folder</span> · <span class="link" id="pick-files">choose individual files</span></div>
+      <div class="welcome alone" id="welcome">
+        <div class="hero">
+          <h1>Every camera<br>on one clock.</h1>
+          <p class="lede">Open a folder of body camera and in-car video. The cameras are lined up by their sound, so you can play them together and switch views with a click.</p>
+          <div class="drop" id="drop">
+            <div class="drop-title">Drop a folder or video files here</div>
+            <div class="drop-btns"><button class="btn primary" id="pick-folder">Choose a folder</button><button class="btn" id="pick-files">Choose files</button></div>
+          </div>
+          <p class="assurance">Original files are opened read-only. Nothing is written to your evidence folder.</p>
         </div>
-
-        <div class="assurance">
-          <span id="assure-icon"></span>
-          <span>Original files are opened read-only. Nothing is written to your evidence folder.</span>
-        </div>
-
         <div class="recents" id="recents" hidden>
-          <div class="recents-head"><div class="section-label">Recent</div><span><button class="btn small ghost" id="search-all">Search all cases…</button> <button class="btn small ghost" id="free-btn">Free up space…</button></span></div>
+          <div class="recents-head"><h2>Recent cases</h2><button class="btn ghost" id="search-all">Search all cases</button><button class="btn ghost" id="free-btn">Free up space</button></div>
           <div id="free-panel" class="free-panel" hidden></div>
           <div id="recents-list"></div>
         </div>
@@ -48,7 +42,6 @@
     <!-- Processing -->
     <section id="view-processing" class="view">
       <div class="processing">
-        <div class="section-label">Preparing</div>
         <h2 id="proc-name"></h2>
         <div class="steps" id="proc-steps">
           <div class="step" data-step="scan"><span class="dot"></span><div class="step-body"><div class="step-title">Read folder</div><div class="step-detail"></div></div></div>
@@ -66,6 +59,7 @@
         <div class="proc-foot" id="proc-foot">The first time a folder is opened this takes a few minutes, mostly reading from the drive. After that it opens immediately.</div>
         <div class="proc-error" id="proc-error" hidden></div>
         <button class="btn" id="proc-back" hidden>Back</button>
+        <button class="btn" id="proc-cancel">Cancel</button>
       </div>
     </section>
 
@@ -75,22 +69,20 @@
         <div class="stage-col">
           <div class="stage" id="stage"></div>
 
-          <div class="transport">
-            <div class="tp-left">
+          <div class="timeline-wrap"><div class="tl-resizer" id="tl-resizer" title="Drag to resize. Double-click to fit every camera."></div><canvas id="timeline"></canvas></div>
+        </div>
+
+        <aside class="side">
+          <div class="deck">
+            <div class="deck-time">
+              <div class="timecode" id="timecode">0:00</div>
+              <div class="timecode-sub" id="timecode-sub">of 0:00</div>
+            </div>
+            <div class="transport">
+              <button class="play-btn" id="btn-play" title="Play or pause  Space"></button>
               <button class="icon-btn" id="btn-back" title="Back one frame  ←"></button>
-              <button class="play-btn" id="btn-play" title="Play / pause  Space"></button>
               <button class="icon-btn" id="btn-fwd" title="Forward one frame  →"></button>
-            </div>
-            <div class="tp-time">
-              <div class="timecode" id="timecode">00:00:00.000</div>
-              <div class="timecode-sub" id="timecode-sub">of 00:00:00</div>
-            </div>
-            <div class="tp-right">
-              <div class="vol" title="Volume">
-                <span id="vol-icon"></span>
-                <input type="range" id="vol" min="0" max="1" step="0.01" value="1">
-              </div>
-              <select id="speed" class="select" title="Playback speed">
+              <select id="speed" class="select speed" title="Playback speed" aria-label="Playback speed">
                 <option value="0.25">0.25×</option>
                 <option value="0.5">0.5×</option>
                 <option value="0.75">0.75×</option>
@@ -99,29 +91,42 @@
                 <option value="1.5">1.5×</option>
                 <option value="2">2×</option>
               </select>
-              <button class="icon-btn" id="btn-mark" title="Bookmark this moment  M"></button>
-              <button class="icon-btn cc-btn" id="btn-cc" title="Show captions  C" aria-pressed="false"></button>
+              <div class="vol" title="Volume">
+                <span id="vol-icon"></span>
+                <input type="range" id="vol" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+              </div>
+              <span class="grow"></span>
+              <button class="icon-btn" id="btn-cc" title="Show captions  C" aria-pressed="false"></button>
               <div class="seg" id="mode-seg" role="group" aria-label="Layout">
-                <button data-mode="grid" title="Grid  G"></button>
-                <button data-mode="focus" title="Single view  G"></button>
+                <button class="icon-btn" data-mode="grid" title="All cameras the same size  G"></button>
+                <button class="icon-btn" data-mode="focus" title="One large picture  G"></button>
+              </div>
+              <button class="mark-btn" id="btn-mark" title="Mark this moment  M"></button>
+            </div>
+            <div class="mark-box" id="mark-box" role="group" aria-label="Marked moment" hidden></div>
+          </div>
+          <nav class="tabs" id="tabs" aria-label="Side panel">
+            <button data-tab="transcript" data-name="Transcript">Transcript</button>
+            <button data-tab="report" data-name="Report">Report</button>
+            <button data-tab="notes" data-name="Notes">Notes</button>
+            <button data-tab="find" data-name="Find">Find</button>
+            <button id="tab-advanced" aria-haspopup="menu" aria-expanded="false" aria-controls="adv-menu">Advanced <span id="adv-chev"></span></button>
+            <div class="adv-menu" id="adv-menu" role="menu" aria-label="Advanced" hidden>
+              <div role="group" aria-label="Analysis">
+                <div class="mh">Analysis</div>
+                <button role="menuitem" tabindex="-1" data-tab="gaps"><b>Gaps</b><span>Missing picture or sound</span></button>
+                <button role="menuitem" tabindex="-1" data-tab="moments"><b>Moments</b><span>Phrases that may matter</span></button>
+                <button role="menuitem" tabindex="-1" data-tab="timer"><b>Timer</b><span>Time between two events</span></button>
+                <button role="menuitem" tabindex="-1" data-tab="listening"><b>Listening</b><span>A clearer copy of the sound</span></button>
+              </div>
+              <div role="group" aria-label="Case setup">
+                <div class="mh">Case setup</div>
+                <button role="menuitem" tabindex="-1" data-tab="cameras"><b>Cameras</b><span>Angles, sound and shortcuts</span></button>
+                <button role="menuitem" tabindex="-1" data-tab="sync"><b>Sync</b><span>How the cameras line up</span></button>
+                <button role="menuitem" tabindex="-1" data-tab="playback"><b>Playback</b><span>Captions, speed and local copies</span></button>
+                <button role="menuitem" tabindex="-1" data-tab="files"><b>Files</b><span>Fingerprints and originals</span></button>
               </div>
             </div>
-          </div>
-
-          <div class="timeline-wrap"><div class="tl-resizer" id="tl-resizer" title="Drag to resize · double-click to fit every camera"></div><canvas id="timeline"></canvas></div>
-        </div>
-
-        <aside class="side">
-          <nav class="tabs" id="tabs">
-            <button data-tab="cameras" class="on">Cameras</button>
-            <button data-tab="transcript">Transcript</button>
-            <button data-tab="report">Report</button>
-            <button data-tab="notes">Notes</button>
-            <button data-tab="find">Find</button>
-            <button data-tab="analysis">Analysis</button>
-            <button data-tab="sync">Sync</button>
-            <button data-tab="playback">Playback</button>
-            <button data-tab="files">Files</button>
           </nav>
           <div class="panel" id="panel"></div>
         </aside>
@@ -129,7 +134,7 @@
     </section>
   </div>
 
-  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
   <script src="icons.js"></script>
   <script src="progress.js"></script>

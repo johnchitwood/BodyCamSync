@@ -1,5 +1,5 @@
 'use strict';
-// Checks the logic behind the Analysis tab with made-up data (no videos, no window).
+// Checks the logic behind the analysis screens (Advanced menu) with made-up data (no videos, no window).
 //   node scripts/check-analysis.js
 const fs = require('fs');
 const os = require('os');
