@@ -1,5 +1,5 @@
 'use strict';
-// Analysis tab: gaps in picture or sound, suggested key moments, the stop timer, and clearer listening copies.
+// Advanced menu, Analysis: gaps in picture or sound, suggested key moments, the stop timer, and clearer listening copies.
 // What the reviewer enters is saved in findings.json for the case. Everything found by the computer is a suggestion.
 (function () {
   const bcs = window.bcs;
@@ -20,10 +20,12 @@
   const S = () => C().S;
   const hms = (t, ms) => C().hms(t, ms);
   const cam = (id) => S().cams.find((c) => c.id === id) || null;
-  const tab = (id) => { const c = cam(id); return c ? C().ctab(c, true) : ''; };
-  const letters = (ids) => ids.map((id) => (cam(id) || {}).letter).filter(Boolean).join(', ');
+  const tm = (t, ms) => C().tm(t, ms);
+  // Cameras go by name on screen and by letter in the saved notes, which list whose letter is whose.
+  const camName = (id, doc) => { const c = cam(id); return !c ? '' : doc ? c.letter : c.shortLabel; };
+  const camList = (ids, doc) => ids.map((id) => camName(id, doc)).filter(Boolean).join(', ');
   const isMine = (projectId) => S().project && S().project.id === projectId;
-  const refresh = () => { if (S().tab === 'analysis') C().renderPanel(); if (S().timeline) S().timeline.invalidate(); };
+  const refresh = () => { if (VIEWS[S().tab]) C().renderPanel(); if (S().timeline) S().timeline.invalidate(); };
   const looseSync = (c) => !!c && ['estimate', 'weak'].includes((c.group.syncQuality || {}).level);
 
   // 75.3 -> "1 min 15 s"
@@ -39,7 +41,7 @@
   let saving = Promise.resolve();
   function save() {
     const id = S().project.id, data = JSON.parse(JSON.stringify(F.data));
-    saving = saving.then(() => bcs.invoke('findings:save', id, data)).then((r) => { if (!r.ok) C().toast('Your change to the Analysis tab could not be saved: ' + r.error, 12000); });
+    saving = saving.then(() => bcs.invoke('findings:save', id, data)).then((r) => { if (!r.ok) C().toast('Your change could not be saved: ' + r.error, 12000); });
     refresh();
   }
   const canEdit = () => { if (F.loadError) C().toast('This case’s saved analysis could not be read, so nothing is being changed.', 7000); return !F.loadError; };
@@ -49,7 +51,7 @@
     clear();
     const p = S().project, id = p.id;
     S().engine.clearer = false; // a case always opens on the original sound
-    S().timeline.setAnalysis({ flags: () => events().map((e, i) => ({ t: e.T, n: i + 1 })), silences });
+    S().timeline.setAnalysis({ flags: () => (S().tab === 'timer' ? events().map((e, i) => ({ t: e.T, n: i + 1 })) : []), silences });
     const [f, l] = await Promise.all([bcs.invoke('findings:get', id), bcs.invoke('listening:status', id)]);
     if (S().project !== p) return;
     if (f.ok) F.data = Object.assign(blank(), f.data); else F.loadError = f.error;
@@ -70,15 +72,15 @@
     const r = F.checks.find((x) => x.groupId === c.id && x.track === c.track.index);
     return r && !r.error ? r.spans.map((x) => ({ s: c.start + x.s, e: c.start + x.e })) : [];
   }
-  function gapText(g) {
+  function gapText(g, doc) {
     const len = dur(g.e - g.s), c = cam(g.camId), mic = g.name ? ` (${g.name})` : '';
     switch (g.type) {
       case 'late': return { title: `Starts ${len} after the first camera`, note: '' };
       case 'early': return { title: `Stops ${len} before the last camera`, note: '' };
-      case 'between': return { title: `${len} between two recordings`, note: `Camera ${cam(g.prevId).letter} and camera ${c.letter} have the same officer name and camera type.` };
+      case 'between': return { title: `${len} between two recordings`, note: doc ? `Camera ${cam(g.prevId).letter} and camera ${c.letter} have the same officer name and camera type.` : 'Both recordings have the same officer name and camera type.' };
       case 'notrack': return { title: 'No sound track in this video', note: '' };
       case 'unreadable': return { title: 'Sound track could not be read', note: 'The file has sound the app cannot decode, so it was not checked.' };
-      case 'unchecked': return { title: `Sound not checked${mic}`, note: 'The prepared audio could not be read. Re-analyze the case in the Sync tab.' };
+      case 'unchecked': return { title: `Sound not checked${mic}`, note: 'The prepared audio could not be read. Re-analyze the case under Advanced, Sync.' };
       default: break;
     }
     if (g.whole) return { title: `Silent for the whole recording${mic}`, note: '' };
@@ -88,24 +90,23 @@
     if (g.otherTrack) notes.push('Another microphone on this camera does have sound here.');
     return { title: `${g.kind === 'none' ? 'No sound' : 'Almost no sound'} for ${len}${mic}`, note: notes.join(' ') };
   }
-  function gapOthers(g) {
-    if (g.type !== 'sound') return g.others.length ? `Recording during this time: ${letters(g.others)}` : 'No other camera was recording during this time';
+  function gapOthers(g, doc) {
+    if (g.type !== 'sound') return g.others.length ? `Recording then: ${camList(g.others, doc)}` : 'No other camera was recording during this time';
     if (!g.others.length) return 'No other camera was recording during this time';
     const quiet = g.others.filter((id) => !g.heard.includes(id));
-    return [g.heard.length ? `Recording with sound: ${letters(g.heard)}` : '', quiet.length ? `Recording without sound: ${letters(quiet)}` : ''].filter(Boolean).join('. ');
+    return [g.heard.length ? `Recording with sound: ${camList(g.heard, doc)}` : '', quiet.length ? `Recording without sound: ${camList(quiet, doc)}` : ''].filter(Boolean).join('. ');
   }
   function viewGaps() {
     const list = gapList();
-    let h = `<div class="card"><p>Places where one camera has no picture or no sound. Red hatching on the timeline marks silence.</p><p class="hint">A silence can be a muted microphone, a camera feature or a fault. The app cannot tell which. Differences under ${gaps.START_STOP} seconds in starting or stopping, and silences under 2 seconds, are not listed.</p></div>`;
+    let h = `<div class="say"><p>Places where one camera has no picture or no sound.</p><p>A silence can be a muted microphone, a camera feature or a fault. The app cannot tell which. Differences under ${gaps.START_STOP} seconds in starting or stopping, and silences under 2 seconds, are not listed. On the timeline, a dotted line marks silence.</p></div>`;
     if (F.checking) h += `<div class="row"><span class="hint">Checking every sound track for silence…</span><span class="spin"></span></div>`;
-    if (F.checkError) h += `<p class="hint" style="color:var(--bad)">The sound check failed, so silences are not listed: ${esc(F.checkError)}</p>`;
+    if (F.checkError) h += `<p class="bad">The sound check failed, so silences are not listed: ${esc(F.checkError)}</p>`;
     if (!list.length && !F.checking && !F.checkError) h += `<div class="hint">No gaps found${S().cams.length === 1 ? '. With one camera, only its own sound can be checked' : ''}.</div>`;
     list.forEach((g, i) => {
       const t = gapText(g), c = cam(g.camId);
-      h += `<div class="an-row"><div class="an-top">${tab(g.camId)}<b>${esc(t.title)}</b></div>
-        <div class="an-sub"><button class="an-time mono" data-gap="${i}" title="Jump here">${hms(g.s)} to ${hms(g.e)}</button><span>${esc(c.shortLabel)}</span></div>
+      h += `<div class="an-row an-gap"><button class="an-time" data-gap="${i}" title="Jump here">${tm(g.s)} to ${tm(g.e)}</button><div><div class="an-h">${esc(t.title)}</div><div>${esc(c.shortLabel)}</div>
         <div class="an-sub">${esc(gapOthers(g))}</div>${t.note ? `<div class="an-sub">${esc(t.note)}</div>` : ''}
-        ${looseSync(c) ? '<div class="an-sub" style="color:var(--warn)">This camera was not firmly matched by sound, so these times are approximate.</div>' : ''}</div>`;
+        ${looseSync(c) ? '<div class="warn">This camera was not firmly matched by sound, so these times are approximate.</div>' : ''}</div></div>`;
     });
     return h;
   }
@@ -153,20 +154,20 @@
   function viewMoments() {
     const TR = window.BCS.transcript.TR;
     const all = moments(), have = (TR.data.tracks || []).length, expected = TR.data.expected || 0;
-    let h = `<div class="card"><p>Phrases in the transcript that may matter. Listen to each one, then confirm or dismiss it.</p><p class="hint">These come from a machine transcript. A phrase that is missing here may still have been said, so this list cannot show that a warning was not given.</p></div>`;
+    let h = `<div class="say"><p>Phrases in the transcript that may matter. Listen to each one, then confirm or dismiss it.</p><p>These come from a machine transcript. A phrase that is missing here may still have been said, so this list cannot show that a warning was not given.</p></div>`;
     if (!have && !all.length) return h + `<div class="hint">This case has no transcript yet. Make one in the <button class="linkbtn" id="an-totr">Transcript tab</button> and suggestions will appear here.</div>`;
-    if (have < expected) h += `<p class="hint" style="color:var(--warn)">Only ${have} of ${expected} sound tracks have been transcribed, so this list is incomplete.</p>`;
-    h += `<span class="mini-seg">${Object.entries(SHOWN).map(([k, n]) => `<button data-show="${k}" class="${F.show === k ? 'on' : ''}">${n} ${all.filter((m) => m.status === k).length}</button>`).join('')}</span>`;
+    if (have < expected) h += `<p class="warn" style="padding-bottom:10px">Only ${have} of ${expected} sound tracks have been transcribed, so this list is incomplete.</p>`;
+    h += `<span class="mini-seg out">${Object.entries(SHOWN).map(([k, n]) => `<button data-show="${k}" class="${F.show === k ? 'on' : ''}">${n} ${all.filter((m) => m.status === k).length}</button>`).join('')}</span>`;
     const inShow = all.filter((m) => m.status === F.show);
     h += `<div class="an-filter"><button class="chipbtn ${F.cat === 'all' ? 'on' : ''}" data-cat="all">All</button>${KM.CATS.filter((c) => inShow.some((m) => m.cat === c.id) || F.cat === c.id).map((c) => `<button class="chipbtn ${F.cat === c.id ? 'on' : ''}" data-cat="${c.id}">${c.name} ${inShow.filter((m) => m.cat === c.id).length}</button>`).join('')}</div>`;
     const list = shownMoments();
     if (!list.length) h += `<div class="hint">${F.show === 'open' ? (all.length ? 'Nothing left to review here.' : 'No matching phrases were found in the transcript.') : 'None yet.'}</div>`;
     list.forEach((m, i) => {
-      h += `<div class="an-row ${m.status}"><div class="an-top"><b>${esc(catName(m.cat))}</b><button class="an-time mono" data-moment="${i}" title="Play from here">${hms(m.t)}</button></div>
-        <div class="an-sub">${m.cams.map(tab).join('')}<span>${esc(m.labels.join(', '))}</span></div>
+      h += `<div class="an-row an-moment"><button class="an-time" data-moment="${i}" title="Play from here">${tm(m.t)}</button><div><div class="an-top"><div class="an-h">${esc(catName(m.cat))}</div><span>${esc(camList(m.cams))}</span></div>
+        <div class="an-sub">${esc(m.labels.join(', '))}</div>
         <div class="an-quote">“${esc(m.quote.length > 320 ? m.quote.slice(0, 319) + '…' : m.quote)}”</div>
-        ${m.noise ? '<div class="an-sub" style="color:var(--warn)">The transcript set this line aside as possible noise.</div>' : ''}${m.orphan ? '<div class="an-sub" style="color:var(--warn)">You confirmed this, but the current transcript no longer has these words here.</div>' : ''}
-        <div class="an-tools">${m.status === 'open' ? `<button class="btn small" data-do="confirmed" data-i="${i}">Confirm</button><button class="btn small ghost" data-do="dismissed" data-i="${i}">Dismiss</button>` : `<button class="btn small ghost" data-do="open" data-i="${i}">Move back to review</button>`}${m.status === 'dismissed' ? '' : `<button class="btn small ghost" data-time="${i}">Add to timer</button>`}</div></div>`;
+        ${m.noise ? '<div class="warn">The transcript set this line aside as possible noise.</div>' : ''}${m.orphan ? '<div class="warn">You confirmed this, but the current transcript no longer has these words here.</div>' : ''}
+        <div class="an-tools">${m.status === 'open' ? `<button class="btn ghost" style="font-weight:700;color:var(--text)" data-do="confirmed" data-i="${i}">Confirm</button><button class="btn small ghost" data-do="dismissed" data-i="${i}">Dismiss</button>` : `<button class="btn small ghost" data-do="open" data-i="${i}">Move back to review</button>`}${m.status === 'dismissed' ? '' : `<button class="btn small ghost" data-time="${i}">Add to timer</button>`}</div></div></div>`;
     });
     return h;
   }
@@ -186,7 +187,7 @@
     label = String(label || '').trim() || `Event ${F.data.events.length + 1}`;
     F.data.events.push({ id: 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), label, src, at: Date.now(), ...at });
     F.draft = ''; save();
-    C().toast(`Added “${label}” at ${hms(at.t)}`);
+    C().toast(`Added “${label}” at ${tm(at.t)}`);
   }
   function measured(ev) {
     const m = F.data.measure || {};
@@ -198,39 +199,43 @@
   const crossLoose = (a, b) => a.camId !== b.camId && (looseSync(a.cam) || looseSync(b.cam));
   function viewTimer() {
     const ev = events();
-    let h = `<div class="card"><p>Mark events as you watch, then read the time between any two.</p><p class="hint">Pause on the exact frame and use the arrow keys before you mark. Events added from the transcript are good to about a second until you set them to the video.</p></div>
-      <div class="an-add"><input class="an-field" id="an-label" placeholder="Name this event" value="${esc(F.draft)}" spellcheck="true" maxlength="120"><button class="btn small primary" id="an-mark">Mark this moment</button></div>
-      <div class="an-filter" style="margin-top:0">${PRESETS.map((p) => `<button class="chipbtn" data-preset="${esc(p)}">${esc(p)}</button>`).join('')}</div>`;
+    let h = '';
     if (ev.length >= 2) {
-      const { from, to } = measured(ev);
-      const opts = (sel) => ev.map((e, i) => `<option value="${e.id}" ${e.id === sel.id ? 'selected' : ''}>${i + 1}. ${esc(e.label)}, ${hms(e.T)}</option>`).join('');
-      h += `<div class="an-measure"><div class="hint">Time between</div><select class="select" id="an-from" aria-label="First event">${opts(from)}</select><select class="select" id="an-to" aria-label="Second event">${opts(to)}</select>
-        <div class="an-big">${span(from, to)}</div><div class="hint">hours : minutes : seconds</div>
-        ${crossLoose(from, to) ? '<div class="hint" style="color:var(--warn);margin-top:6px">These events are on different cameras, and one was not firmly matched by sound. Check the Sync tab before relying on this time.</div>' : ''}</div>`;
-    }
-    if (!ev.length) h += `<div class="hint">No events yet.</div>`;
+      const { from, to } = measured(ev), about = approx(from, to), long = Math.abs(to.T - from.T) >= 3600;
+      const opts = (sel) => ev.map((e, i) => `<option value="${e.id}" ${e.id === sel.id ? 'selected' : ''}>${i + 1}. ${esc(e.label)}, ${tm(e.T)}</option>`).join('');
+      h += `<div class="an-measure"><div class="an-pick"><select class="select" id="an-from" aria-label="First event">${opts(from)}</select><span>to</span><select class="select" id="an-to" aria-label="Second event">${opts(to)}</select></div>
+        <div class="an-span"><span class="an-big ${about ? 'about' : ''}">${about ? 'about ' : ''}${shortSpan(from, to)}</span><span class="hint">${long ? 'hours, minutes and seconds' : 'minutes and seconds'}</span></div>
+        ${crossLoose(from, to) ? '<p class="warn" style="margin-top:10px">These events are on different cameras, and one was not firmly matched by sound. Check the alignment under Advanced, Sync, before relying on this time.</p>' : ''}</div>`;
+    } else h += '<div class="say"><p>Mark events as you watch, then read the time between any two.</p></div>';
+    h += `<div class="an-add"><input class="field" id="an-label" placeholder="Name this event" aria-label="Name this event" value="${esc(F.draft)}" spellcheck="true" maxlength="120"><button class="btn primary" id="an-mark">Mark this moment</button></div>
+      <div class="an-filter">${PRESETS.map((p) => `<button class="chipbtn" data-preset="${esc(p)}">${esc(p)}</button>`).join('')}</div>
+      <p class="hint" style="padding-bottom:12px">Pause on the exact frame and use the arrow keys before you mark. Events added from the transcript are good to about a second until you set them to the video.</p>`;
     ev.forEach((e, i) => {
-      const name = F.editing === e.id ? `<input class="an-field" id="an-rename" value="${esc(e.label)}" maxlength="120">` : `<b>${esc(e.label)}</b>`;
-      h += `<div class="an-row"><div class="an-top"><span class="an-n">${i + 1}</span>${name}<button class="an-time mono" data-event="${e.id}" title="Jump here">${e.src === 'transcript' ? 'about ' + hms(e.T) : clock(e.T)}</button></div>
-        <div class="an-sub">${e.cam ? tab(e.camId) + `<span>file time ${hms(e.local)}</span>` : '<span>No camera was recording here</span>'}${i ? `<span>· ${span(ev[i - 1], e)} after ${i}</span>` : ''}</div>
-        <div class="an-tools"><button class="btn small ghost" data-rename="${e.id}">Rename</button><button class="btn small ghost" data-set="${e.id}" title="Move this event to the moment on screen">Set to this moment</button><button class="btn small ghost" data-del="${e.id}">Delete</button></div></div>`;
+      const name = F.editing === e.id ? `<input class="field" id="an-rename" aria-label="Event name" value="${esc(e.label)}" maxlength="120">` : `<div class="an-h">${esc(e.label)}</div>`;
+      h += `<div class="an-row an-event"><span><span class="no ev">${i + 1}</span></span><div>${name}<div class="an-sub">${i ? `${approx(ev[i - 1], e) ? 'About ' : ''}${shortSpan(ev[i - 1], e)} after ${i}` : 'First event'}${e.cam ? `, ${esc(e.cam.shortLabel)} at ${tm(e.local)} in its file` : ', no camera was recording here'}</div></div>
+        <div class="right"><button class="an-time" data-event="${e.id}" title="Jump here">${e.src === 'transcript' ? 'about ' + tm(e.T) : shortClock(e.T)}</button>
+        <div class="an-tools"><button class="btn ghost" data-rename="${e.id}">Rename</button><button class="btn ghost" data-set="${e.id}" title="Move this event to the moment on screen">Set to now</button><button class="btn ghost" data-del="${e.id}">Delete</button></div></div></div>`;
     });
     return h;
   }
 
   // ---------- clearer listening copies ----------
   function setUrls(urls) { for (const c of S().cams) for (const t of c.group.tracks) t.clearUrl = urls[`${c.id}_${t.index}`] || null; }
+  // Hours only when there are any: 0:09.0, 10:12.0, 1:02:03.4
+  const shortClock = (t) => { const r = Math.round(t * 10) / 10; return `${tm(r + 1e-6)}.${Math.floor((r * 10 + 1e-6) % 10)}`; };
+  const shortSpan = (a, b) => { const d = Math.abs(b.T - a.T); return approx(a, b) ? tm(Math.round(d)) : shortClock(d); };
   function viewListening() {
     const s = S(), cams = s.cams.filter((c) => c.track), ready = cams.filter((c) => c.track.clearUrl), missing = cams.filter((c) => !c.track.clearUrl);
     const act = cam(s.engine.activeId), on = s.engine.clearer;
-    let h = `<div class="card"><p>Makes a second copy of the sound with steady noise turned down: wind rumble, radio hiss, engine and road noise.</p><p class="hint">It is for listening only. Your original files, the transcript and the sync never use it. Filtering can soften or change quiet words, so check anything important against the original sound.</p></div>`;
-    if (ready.length) h += `<div class="row" style="margin-bottom:14px"><span>You are hearing</span><span class="mini-seg"><button data-hear="0" class="${on ? '' : 'on'}">Original sound</button><button data-hear="1" class="${on ? 'on' : ''}">Clearer copy</button></span></div>`;
-    if (on && act && act.track && !act.track.clearUrl) h += `<p class="hint" style="color:var(--warn)">Camera ${act.letter} has no clearer copy yet, so you are hearing its original sound.</p>`;
-    for (const c of cams) h += `<div class="row"><span style="display:flex;align-items:center;gap:8px;min-width:0">${tab(c.id)}${esc(c.shortLabel)}${c.group.tracks.filter((t) => !t.silent).length > 1 ? ` <span class="hint">${esc(c.track.friendly)}</span>` : ''}</span><span class="hint">${c.track.clearUrl ? 'Ready' : F.build && F.build.groupId === c.id ? 'Working…' : 'Not made'}</span></div>`;
+    let h = `<div class="say"><p>Makes a second copy of the sound with steady noise turned down: wind rumble, radio hiss, engine and road noise.</p><p>It is for listening only. Your original files, the transcript and the sync never use it. Filtering can soften or change quiet words, so check anything important against the original sound.</p></div>`;
+    if (ready.length) h += `<div class="hear">You are hearing<div><button data-hear="0" class="${on ? '' : 'on'}" aria-pressed="${!on}">Original sound</button><button data-hear="1" class="${on ? 'on' : ''}" aria-pressed="${!!on}">Clearer copy</button></div></div>`;
+    if (on && act && act.track && !act.track.clearUrl) h += `<p class="warn" style="padding-top:12px">${esc(act.shortLabel)} has no clearer copy yet, so you are hearing its original sound.</p>`;
+    if (cams.length) h += `<div class="section-label group-title"><span>Clearer copies</span>${ready.length && !F.build ? '<button class="btn ghost" id="an-remove">Remove copies</button>' : ''}</div>`;
+    for (const c of cams) h += `<div class="set-row"><span${c === act ? ' style="font-weight:700"' : ''}>${esc(c.shortLabel)}${c.group.tracks.filter((t) => !t.silent).length > 1 ? ` <span class="hint">${esc(c.track.friendly)}</span>` : ''}</span><span class="hint">${c.track.clearUrl ? 'Ready' : F.build && F.build.groupId === c.id ? 'Working…' : 'Not made'}</span></div>`;
     if (F.build) h += `<div class="progress" style="margin-top:14px"><div style="width:${Math.round((F.build.overall || 0) * 100)}%"></div></div><div class="row" style="margin-top:10px"><span class="hint">${Math.round((F.build.overall || 0) * 100)}%. You can keep watching.</span><button class="btn small" id="an-stop">Stop</button></div>`;
     else {
-      h += `<div class="an-tools" style="margin-top:14px">${act && act.track && !act.track.clearUrl ? `<button class="btn small primary" data-make="one">Make a copy for camera ${act.letter}</button>` : ''}${missing.length > 1 || (missing.length && (!act || !missing.includes(act))) ? `<button class="btn small" data-make="all">Make copies for all cameras</button>` : ''}${ready.length ? '<button class="btn small ghost" id="an-remove">Remove copies</button>' : ''}</div>`;
-      if (F.buildError) h += `<p class="hint" style="color:var(--bad)">${esc(F.buildError)}</p>`;
+      h += `<div class="acts" style="padding-top:16px">${act && act.track && !act.track.clearUrl ? `<button class="btn small primary" data-make="one">Make a copy for ${esc(act.shortLabel)}</button>` : ''}${missing.length > 1 || (missing.length && (!act || !missing.includes(act))) ? `<button class="btn small" data-make="all">Make copies for all cameras</button>` : ''}</div>`;
+      if (F.buildError) h += `<p class="bad">${esc(F.buildError)}</p>`;
     }
     if (!cams.length) h += '<div class="hint">No camera in this case has sound.</div>';
     return h;
@@ -244,7 +249,7 @@
   }
   bcs.on('listening:progress', async (m) => {
     if (!C() || !isMine(m.projectId)) return;
-    if (m.state === 'running') { F.build = m; if (F.view === 'listening') refresh(); return; }
+    if (m.state === 'running') { F.build = m; if (S().tab === 'listening') refresh(); return; }
     const p = S().project, r = await bcs.invoke('listening:status', p.id);
     if (S().project !== p) return;
     F.build = null;
@@ -274,7 +279,7 @@
     if (openCount) out.push(`${openCount} suggested moment${openCount === 1 ? ' has' : 's have'} not been reviewed and ${openCount === 1 ? 'is' : 'are'} not listed.`);
     out.push('', '--- GAPS IN PICTURE OR SOUND (found by the app; the cause is not known) ---');
     const gl = gapList();
-    gl.forEach((g) => { const t = gapText(g); out.push(`${hms(g.s)} to ${hms(g.e)}  Camera ${cam(g.camId).letter}: ${t.title}. ${gapOthers(g)}.${t.note ? ' ' + t.note : ''}`); });
+    gl.forEach((g) => { const t = gapText(g, true); out.push(`${hms(g.s)} to ${hms(g.e)}  Camera ${cam(g.camId).letter}: ${t.title}. ${gapOthers(g, true)}.${t.note ? ' ' + t.note : ''}`); });
     if (!F.checks) out.push('Sound was not checked, so silences are not listed.'); else if (!gl.length) out.push('None found.');
     return out.join('\n') + '\n';
   }
@@ -285,14 +290,12 @@
     const s = S(), e = s.engine;
     // typing survives the panel being redrawn by playback or background work
     const was = document.activeElement, typing = was && p.contains(was) && ['an-label', 'an-rename'].includes(was.id) ? { id: was.id, v: was.value, a: was.selectionStart, b: was.selectionEnd } : null;
-    p.innerHTML = `<div class="tr-head"><div class="section-label">Analysis</div><button class="btn small ghost" id="an-export">Save notes…</button></div>
-      <div class="mini-seg an-nav">${Object.entries(VIEWS).map(([k, [n]]) => `<button data-view="${k}" class="${F.view === k ? 'on' : ''}">${n}</button>`).join('')}</div>
-      ${F.loadError ? `<p class="hint" style="color:var(--bad)">The saved analysis for this case could not be read, so it is not shown and nothing will be overwritten: ${esc(F.loadError)}</p>` : ''}${VIEWS[F.view][1]()}`;
+    p.innerHTML = `<div class="adv-head"><h2>${VIEWS[F.view][0]}</h2><button class="btn ghost" id="an-export" title="Saves the timer events, confirmed moments and gaps to one text file">Save notes…</button></div>
+      ${F.loadError ? `<p class="bad">The saved analysis for this case could not be read, so it is not shown and nothing will be overwritten: ${esc(F.loadError)}</p>` : ''}${VIEWS[F.view][1]()}`;
     const on = (sel, fn) => { const el = $(sel, p); if (el) el.onclick = fn; };
     const each = (sel, fn) => $$(sel, p).forEach((b) => { b.onclick = () => fn(b); });
     const go = (t, camId, play) => { e.seek(Math.max(0, t), { precise: true }); if (camId) C().selectCam(camId); if (play && !e.playing) e.play(); };
 
-    each('[data-view]', (b) => { F.view = b.dataset.view; p.scrollTop = 0; C().renderPanel(); });
     on('#an-export', async () => { const r = await bcs.invoke('findings:export', `Analysis - ${s.project.name}.txt`, exportText()); if (!r.ok) C().toast('The notes could not be saved: ' + r.error, 8000); else if (r.data) C().toast('Notes saved'); });
     on('#an-totr', () => window.BCS.app.selectTab('transcript'));
 
@@ -328,7 +331,7 @@
       if (!canEdit()) return;
       const x = byId(b.dataset.set), old = { ...x };
       Object.assign(x, anchor(e.T), { src: 'video' }); save();
-      C().toast(`Moved “${x.label}” to ${hms(e.T)}`, 7000, { label: 'Undo', fn: () => { const y = byId(old.id); if (y) { Object.assign(y, old); save(); } } });
+      C().toast(`Moved “${x.label}” to ${tm(e.T)}`, 7000, { label: 'Undo', fn: () => { const y = byId(old.id); if (y) { Object.assign(y, old); save(); } } });
     });
     each('[data-del]', (b) => {
       if (!canEdit()) return;
@@ -350,8 +353,8 @@
     if (typing) { const el = document.getElementById(typing.id); if (el) { el.value = typing.v; el.focus(); el.setSelectionRange(typing.a, typing.b); } }
   }
 
-  function render(p) { const y = p.scrollTop; panel(p); p.scrollTop = y; }
-  function linesChanged() { if (C() && S().project && F.view === 'moments') refresh(); }
+  function render(p) { const y = p.scrollTop; F.view = S().tab; panel(p); p.scrollTop = y; }
+  function linesChanged() { if (C() && S().project && S().tab === 'moments') refresh(); }
 
   window.BCS.findings = { open, render, linesChanged, F, gapList, moments, events, exportText, addEvent, make };
 })();

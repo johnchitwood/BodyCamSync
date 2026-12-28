@@ -17,18 +17,22 @@ const SYNC_VERSION = 1;
 
 const fileKey = (f) => `${f.path}|${f.size}|${f.mtimeMs}`;
 
+// After a failure no new item is started, and it is reported only once those under way have ended, so nothing is still
+// writing to the case's folder afterwards.
 async function pool(items, limit, fn) {
   const results = new Array(items.length);
-  let next = 0;
+  let next = 0, failed = null;
   const run = async () => {
-    while (next < items.length) {
+    while (next < items.length && !failed) {
       const i = next++;
-      results[i] = await fn(items[i], i);
+      try { results[i] = await fn(items[i], i); } catch (e) { failed = failed || e; }
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
+  if (failed) throw failed;
   return results;
 }
+const stopIf = (signal) => { if (signal && signal.aborted) throw new Error('cancelled'); };
 
 function projectName(folder) {
   const base = path.basename(folder);
@@ -43,21 +47,34 @@ function audioSource(g) {
 }
 
 // `stageFor`: a case id when this file should first be copied to this computer (see staging.js), else null.
-async function extractGroupAudio(g, pdir, emit, label, stageFor = null) {
+// The sound is made in a folder of its own and replaces what the case already has only once it is whole, so stopping or
+// failing part way leaves the earlier sound in use (the originals may be on a drive that isn't connected next time).
+async function extractGroupAudio(g, pdir, emit, label, stageFor = null, signal = null) {
   const src = audioSource(g);
   if (!src) return null;
-  const out = path.join(pdir, 'audio', g.id);
+  const final = path.join(pdir, 'audio', g.id), out = `${final}.new`;
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });
+  try {
+    const r = await makeGroupAudio(g, src, out, emit, label, stageFor, signal);
+    stopIf(signal);
+    fs.rmSync(final, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    try { fs.renameSync(out, final); } catch (_) { fs.cpSync(out, final, { recursive: true }); } // a virus scanner can hold a new file open for a moment on Windows
+    for (const t of r.tracks) t.wav = path.join(final, path.basename(t.wav));
+    return r;
+  } finally { fs.rmSync(out, { recursive: true, force: true }); }
+}
+async function makeGroupAudio(g, src, out, emit, label, stageFor, signal) {
   const audio = media.decodableAudio(src);
   let input = src.path, fingerprint = null, readShare = 0;
   if (stageFor) {
     readShare = 0.7;
     try {
-      const st = await staging.stage(stageFor, g.id, src.angle, src, { onProgress: (p) => emit(label, p * readShare) });
+      const st = await staging.stage(stageFor, g.id, src.angle, src, { signal, onProgress: (p) => emit(label, p * readShare) });
       input = st.path;
       fingerprint = { sha256: st.sha256, size: src.size, mtimeMs: src.mtimeMs, at: Date.now() };
     } catch (_) { input = src.path; } // fall back to reading the original directly
+    stopIf(signal);
   }
   const args = ['-i', input];
   for (const a of audio) {
@@ -67,7 +84,7 @@ async function extractGroupAudio(g, pdir, emit, label, stageFor = null) {
     args.push('-map', `0:a:${a.index}`, '-vn', '-c:a', 'flac', '-sample_fmt', 's16', '-compression_level', '4', path.join(out, `p${a.index}.flac`));
     if (playback.canCopy(a)) args.push('-map', `0:a:${a.index}`, '-vn', '-c:a', 'copy', path.join(out, `p${a.index}.m4a`));
   }
-  await media.runFfmpeg(media.FFMPEG, args, { duration: src.duration, onProgress: (p) => emit(label, readShare + p * (1 - readShare)) });
+  await media.runFfmpeg(media.FFMPEG, args, { duration: src.duration, signal, onProgress: (p) => emit(label, readShare + p * (1 - readShare)) });
 
   const tracks = [];
   for (const a of audio) {
@@ -125,7 +142,11 @@ function makePool(n) {
         free ? dispatch(free, job) : waiting.push(job);
       });
     },
-    close() { workers.forEach((w) => w.terminate()); },
+    close() {
+      workers.forEach((w) => w.terminate());
+      for (const cb of [...pending.values(), ...waiting.map((j) => j.cb)]) cb.reject(new Error('cancelled'));
+      pending.clear(); waiting.length = 0;
+    },
   };
 }
 
@@ -142,7 +163,7 @@ function syncWorkers(groups) {
   return Math.max(1, Math.min(8, byCpu, byMem, (groups.length * (groups.length - 1)) / 2));
 }
 
-async function syncGroups(groups, emit) {
+async function syncGroups(groups, emit, signal = null) {
   const n = syncWorkers(groups);
   const wp = makePool(n);
   const pairs = [];
@@ -154,8 +175,11 @@ async function syncGroups(groups, emit) {
     emit([`${done} of ${pairs.length} camera pair${pairs.length === 1 ? '' : 's'} compared`, lastLabel].filter(Boolean).join(' · '), sum / pairs.length);
   };
   const edges = [];
+  const onAbort = () => wp.close();
+  if (signal) signal.addEventListener('abort', onAbort, { once: true });
   try {
     await pool(pairs, n, async ([i, j]) => {
+      stopIf(signal);
       const A = groups[i].tracks.filter((t) => !t.silent);
       const B = groups[j].tracks.filter((t) => !t.silent);
       let best = null, tried = 0;
@@ -163,7 +187,7 @@ async function syncGroups(groups, emit) {
       outer: for (const ta of A) {
         for (const tb of B) {
           let r;
-          try { r = await wp.run(ta.wav, tb.wav, (p) => { partial.set(pair, (tried + p) / combos); report(); }); } catch (e) { r = { ok: false, error: String(e) }; }
+          try { r = await wp.run(ta.wav, tb.wav, (p) => { partial.set(pair, (tried + p) / combos); report(); }); } catch (e) { stopIf(signal); r = { ok: false, error: String(e) }; }
           tried++;
           if (r.ok && (!best || r.score > best.r.score)) best = { r, ta, tb };
           if (isStrong(r)) break outer;
@@ -177,7 +201,7 @@ async function syncGroups(groups, emit) {
         edges.push({ a: groups[i].id, b: groups[j].id, aTrack: best.ta.index, bTrack: best.tb.index, lag: r.lag, delta: -r.lag, spreadMs: r.spreadMs, agree: r.agree, good: r.good, total: r.total, score: r.score, driftPpm: r.driftPpm });
       }
     });
-  } finally { wp.close(); }
+  } finally { wp.close(); if (signal) signal.removeEventListener('abort', onAbort); }
   return edges;
 }
 
@@ -234,7 +258,8 @@ function solve(groups, edges) {
 // ---------- main entry ----------
 // `files` (optional): a hand-picked list of video files, used instead of scanning a whole folder.
 // `notFrom` (optional): earlier cases the user said this one is not a continuation of.
-async function analyze(folder, { emit, force = false, files: selected = null, notFrom = [] }) {
+// `signal` (optional): stops the work; analyze then fails with the message "cancelled" once nothing is running any more.
+async function analyze(folder, { emit, force = false, files: selected = null, notFrom = [], signal = null }) {
   const id = selected ? store.idForFiles(selected) : store.idFor(folder);
   const pdir = store.dir(id);
   const saved = store.load(id);
@@ -258,6 +283,7 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
   if (prev) for (const g of prev.groups) for (const f of g.files) prevFiles.set(fileKey(f), f);
   let scanned = 0;
   const summaries = await pool(paths, 4, async (p) => {
+    stopIf(signal);
     let st;
     try { st = fs.statSync(p); } catch (e) { scanned++; skipped.push({ path: p, reason: 'unreadable', detail: e.code || e.message }); return null; }
     const k = `${p}|${st.size}|${Math.round(st.mtimeMs)}`;
@@ -330,7 +356,8 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
   const fingerprints = [];
   if (todo.length) {
     await pool(todo, 2, async (g) => {
-      const r = await extractGroupAudio(g, pdir, (_, p) => { frac.set(g.id, p); reportAudio(); }, g.label, toStage.has(g.id) ? id : null);
+      stopIf(signal);
+      const r = await extractGroupAudio(g, pdir, (_, p) => { frac.set(g.id, p); reportAudio(); }, g.label, toStage.has(g.id) ? id : null, signal);
       if (r && r.fingerprint) fingerprints.push(r.fingerprint);
       if (!r) { g.tracks = []; g.audioSource = null; g.extractVersion = EXTRACT_VERSION; frac.set(g.id, 1); return; }
       g.tracks = r.tracks; g.audioSource = r.source; g.sourceKey = r.sourceKey; g.extractVersion = EXTRACT_VERSION;
@@ -347,7 +374,7 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
     for (const g of groups) { const pg = prevGroups.get(g.id); g.start = pg.start; g.syncMethod = pg.syncMethod; g.syncQuality = pg.syncQuality; }
   } else if (groups.length > 1) {
     send('sync', 'Matching audio between cameras', 0.6, '');
-    const edges = await syncGroups(groups, (label, p) => send('sync', 'Matching audio between cameras', 0.6 + 0.38 * p, label));
+    const edges = await syncGroups(groups, (label, p) => send('sync', 'Matching audio between cameras', 0.6 + 0.38 * p, label), signal);
     const residuals = solve(groups, edges);
     sync = { key: syncKey, edges, residuals, solvedAt: Date.now() };
   } else {
@@ -355,6 +382,7 @@ async function analyze(folder, { emit, force = false, files: selected = null, no
     sync = { key: syncKey, edges: [], residuals: [], solvedAt: Date.now() };
   }
 
+  stopIf(signal);
   // Read the saved case again: the user may have changed something while this ran.
   const now = store.load(id) || saved || {};
   // "Re-analyze" keeps manual adjustments too, except on a camera whose computed position came out different:
@@ -418,4 +446,12 @@ function decorate(project) {
   return p;
 }
 
-module.exports = { analyze, decorate };
+// After opening was cancelled: remove what a case that was never finished left on this computer. A case opened before
+// keeps everything; any sound that was being prepared is prepared again next time.
+function discard(folder, files) {
+  const id = files ? store.idForFiles(files) : store.idFor(folder);
+  staging.sweepUnclaimed(id, jobs.proxyClaimed);
+  if (!store.load(id)) fs.rmSync(path.join(store.casePath(id), 'audio'), { recursive: true, force: true });
+}
+
+module.exports = { analyze, decorate, discard };
