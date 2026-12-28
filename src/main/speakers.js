@@ -2,9 +2,11 @@
 // Speaker detection ("who spoke when") per audio track, fully local.
 const { fork } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const https = require('https');
 const store = require('./store');
+const { caseQueue } = require('./caseQueue');
 
 const SEG_DIR = 'sherpa-onnx-pyannote-segmentation-3-0';
 const SEG_TAR_URL = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2';
@@ -52,8 +54,6 @@ async function downloadModels(emit) {
 }
 
 // ---------- running ----------
-let current = null;
-
 const STALL_SEC = 300; // the worker reports every percent, which takes seconds; this long without one means it is stuck
 
 // Always settles: with the result, or an error if the worker reports one, dies for any reason, or stops making progress.
@@ -62,6 +62,8 @@ function runWorker(job, onProgress, signal, { stallSec = STALL_SEC, tickMs = 100
     // In the packaged app the worker and the native library live outside the archive.
     const workerPath = file.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
     const child = fork(workerPath, [], { execPath: process.execPath, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+    // Several of these can run at once: let the video and the window go first.
+    try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch (_) { /* not allowed here */ }
     let err = '', settled = false, quiet = 0;
     const finish = (fn, v) => { if (settled) return; settled = true; clearInterval(timer); signal.removeEventListener('abort', abort); try { child.kill('SIGKILL'); } catch (_) { /* gone */ } fn(v); };
     const abort = () => finish(reject, new Error('cancelled'));
@@ -83,7 +85,7 @@ function runWorker(job, onProgress, signal, { stallSec = STALL_SEC, tickMs = 100
   });
 }
 
-const identify = (wav, onProgress, signal, opts) => runWorker({ wav, segModel: segModel(), embModel: embModel(), threshold: THRESHOLD, minClusterSec: MIN_CLUSTER_SEC }, onProgress, signal, opts);
+const identify = (wav, onProgress, signal, { threads = 4, ...opts } = {}) => runWorker({ wav, segModel: segModel(), embModel: embModel(), threshold: THRESHOLD, minClusterSec: MIN_CLUSTER_SEC, threads }, onProgress, signal, opts);
 
 function trackList(project) {
   const out = [];
@@ -93,40 +95,58 @@ function trackList(project) {
 function cachePath(projectId, g, t) { const d = path.join(store.dir(projectId), 'speakers'); fs.mkdirSync(d, { recursive: true }); return path.join(d, `${g.id}_${t.index}.json`); }
 function trackKey(t) { let sz = 0; try { sz = fs.statSync(t.wav).size; } catch (_) { /* ignore */ } return `${CACHE_VERSION}|${EMB_NAME}|${THRESHOLD}|${MIN_CLUSTER_SEC}|${sz}`; }
 
-async function diarizeProject(projectId, emit) {
-  if (current) return;
-  const project = store.load(projectId);
-  if (!project) return;
-  const ac = new AbortController();
-  current = { ac };
-  const list = trackList(project);
-  const total = list.reduce((a, { g }) => a + (g.files[0].duration || 0), 0) || 1;
-  let done = 0;
-  try {
-    for (const { g, t } of list) {
-      if (ac.signal.aborted) break;
-      const dur = g.files[0].duration || 0;
-      const file = cachePath(projectId, g, t);
-      let cached = null;
-      try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { /* none */ }
-      if (cached && cached.key === trackKey(t)) { done += dur; emit({ groupId: g.id, track: t.index, state: 'done', overall: done / total, cached: true }); continue; }
-      emit({ groupId: g.id, track: t.index, state: 'running', pct: 0, overall: done / total });
-      try {
-        const r = await identify(t.wav, (p) => emit({ groupId: g.id, track: t.index, state: 'running', pct: p, overall: (done + dur * p) / total }), ac.signal);
-        fs.writeFileSync(file, JSON.stringify({ key: trackKey(t), at: Date.now(), segments: r.segments, clusters: r.clusters }));
-        done += dur;
-        emit({ groupId: g.id, track: t.index, state: 'done', overall: done / total });
-      } catch (e) {
-        if (e.message === 'cancelled') { emit({ groupId: g.id, track: t.index, state: 'cancelled' }); break; }
-        emit({ groupId: g.id, track: t.index, state: 'error', error: e.message });
-        break;
-      }
-    }
-  } finally { current = null; }
-  emit({ state: 'finished', overall: 1 });
+// How many recordings to work on at once, and how many processor cores each may use. Two recordings with two cores each
+// finish sooner than one after the other with four, with the same result, because the engine gains little from extra
+// cores. Two cores are left for the rest of the app.
+// Memory for one recording: the sound itself, plus a table that grows with the square of its length (see diarize.js).
+const memoryFor = (sec) => 0.8e9 + 96e3 * sec + 18 * sec * sec;
+function plan(durations, cores = os.cpus().length, memory = os.totalmem()) {
+  const spare = cores - 2, longest = Math.max(1, ...durations);
+  const atOnce = Math.max(1, Math.min(durations.length, 6, Math.floor(spare / 2), Math.floor((memory * 0.35) / memoryFor(longest))));
+  return { atOnce, threads: atOnce === 1 ? 4 : Math.min(4, Math.floor(spare / atOnce)) };
 }
 
-function cancel() { if (current) current.ac.abort(); }
+async function run(projectId, emit, { identify: engine = identify, plan: planned = null }, signal) {
+  const project = store.load(projectId);
+  if (!project) return;
+  const list = trackList(project).map(({ g, t }) => ({ g, t, dur: g.files[0].duration || 0, p: 0 }));
+  const total = list.reduce((a, x) => a + x.dur, 0) || 1;
+  const overall = () => list.reduce((a, x) => a + x.dur * x.p, 0) / total;
+  const todo = [];
+  for (const x of list) {
+    let cached = null;
+    try { cached = JSON.parse(fs.readFileSync(cachePath(projectId, x.g, x.t), 'utf8')); } catch (_) { /* none */ }
+    if (cached && cached.key === trackKey(x.t)) { x.p = 1; emit({ groupId: x.g.id, track: x.t.index, state: 'done', overall: overall(), cached: true }); } else todo.push(x);
+  }
+  if (!todo.length) return;
+
+  const { atOnce, threads } = planned || plan(todo.map((x) => x.dur));
+  const one = async (x, cores) => {
+    const at = { groupId: x.g.id, track: x.t.index };
+    x.p = 0; emit({ ...at, state: 'running', pct: 0, overall: overall() });
+    const r = await engine(x.t.wav, (p) => { x.p = p; emit({ ...at, state: 'running', pct: p, overall: overall() }); }, signal, { threads: cores });
+    fs.writeFileSync(cachePath(projectId, x.g, x.t), JSON.stringify({ key: trackKey(x.t), at: Date.now(), segments: r.segments, clusters: r.clusters }));
+    x.p = 1; emit({ ...at, state: 'done', overall: overall() });
+  };
+  const failed = [], waiting = [...todo].sort((a, b) => b.dur - a.dur); // longest first, so none is left running alone at the end
+  await Promise.all(Array.from({ length: atOnce }, async () => {
+    for (let x = waiting.shift(); x && !signal.aborted; x = waiting.shift()) {
+      try { await one(x, threads); } catch (e) { x.p = 0; x.error = e; failed.push(x); }
+    }
+  }));
+  // One bad recording doesn't hold up the others. Those that failed beside others get one more try alone, in case the
+  // computer was short of memory.
+  let error = null;
+  for (const x of failed) {
+    if (signal.aborted) return;
+    if (atOnce > 1) { try { await one(x, 4); continue; } catch (e) { x.p = 0; x.error = e; } }
+    error = error || x.error;
+  }
+  if (error && !signal.aborted) emit({ state: 'error', error: error.message });
+}
+
+const queue = caseQueue(run);
+const diarizeProject = queue.start, cancel = queue.cancel;
 
 function getSpeakers(projectId) {
   const project = store.load(projectId);
@@ -154,4 +174,4 @@ function foldSmall(sp, minSec) {
   return { segments: sp.segments.map((s) => ({ s: s.s, e: s.e, c: remap.has(s.c) ? remap.get(s.c) : -1 })), clusters };
 }
 
-module.exports = { status, downloadModels, diarizeProject, cancel, getSpeakers, identify };
+module.exports = { status, downloadModels, diarizeProject, cancel, busy: queue.busy, getSpeakers, identify, plan };

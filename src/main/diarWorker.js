@@ -23,6 +23,7 @@ function readWavInt16(path) {
   throw new Error('no data chunk');
 }
 
+process.on('disconnect', () => process.exit(0)); // the app has closed
 process.on('message', (job) => {
   try {
     // Decode the audio ourselves: the library's own wav reader hands back memory that Electron forbids.
