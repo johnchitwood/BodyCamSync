@@ -75,7 +75,11 @@ Click a camera to switch the view and the sound; grid and single-view layouts; f
   kept in `reports.json` per case, with the previous save as `reports.json.bak`. The Word export lists the statements in view.
   Matching compares words, so silent events (driving, balance, appearance) have to be found by watching. Scanned PDFs need
   text recognition first; pages with no text are listed as a warning. `node scripts/test-report.js` checks all of this.
-- Models and caches: `~/Library/Application Support/BodyCamSync/models/` and `.../projects/<id>/`.
+- Models and caches: `~/Library/Application Support/BodyCamSync/models/` and `.../projects/<id>/` (Windows:
+  `%APPDATA%\BodyCamSync\...`).
+- Model downloads (`src/main/download.js`) trust the same certificate authorities, and use the same proxy, as the computer
+  itself, so they work on an office network, VPN or antivirus that inspects secure traffic with its own certificate, once
+  this computer trusts that certificate. Certificate checking is never skipped, and every file must match a fixed SHA-256.
 
 ## Finding people and objects
 

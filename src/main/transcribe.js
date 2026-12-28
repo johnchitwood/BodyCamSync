@@ -3,15 +3,16 @@
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const https = require('https');
 const store = require('./store');
+const { download } = require('./download');
 const casework = require('./casework');
 const { caseQueue } = require('./caseQueue');
 
+// Addresses name an exact version of each file, so what they give can't change; the fingerprint is checked too.
 const MODEL_NAME = 'ggml-large-v3-turbo-q5_0.bin';
-const MODEL_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/' + MODEL_NAME;
+const MODEL = { url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/' + MODEL_NAME, size: 574041195, sha256: '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2' };
 const VAD_NAME = 'ggml-silero-v5.1.2.bin';
-const VAD_URL = 'https://huggingface.co/ggml-org/whisper-vad/resolve/main/' + VAD_NAME;
+const VAD = { url: 'https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/' + VAD_NAME, size: 885098, sha256: '29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf' };
 const CACHE_VERSION = 3;
 
 function modelsDir() { const d = path.join(store.baseDir(), 'models'); fs.mkdirSync(d, { recursive: true }); return d; }
@@ -68,36 +69,14 @@ function status() {
 }
 
 // ---------- model download ----------
-function download(url, dest, onProgress, signal, redirects = 5) {
-  return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers: { 'User-Agent': 'BodyCamSync' } }, (res) => {
-      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
-        res.resume();
-        return resolve(download(new URL(res.headers.location, url).href, dest, onProgress, signal, redirects - 1));
-      }
-      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`Download failed (HTTP ${res.statusCode})`)); }
-      const total = Number(res.headers['content-length']) || 0;
-      const tmp = dest + '.part';
-      const out = fs.createWriteStream(tmp);
-      let n = 0, last = 0;
-      res.on('data', (d) => { n += d.length; const t = Date.now(); if (total && t - last > 250) { last = t; onProgress(n / total); } });
-      res.pipe(out);
-      out.on('finish', () => { fs.renameSync(tmp, dest); resolve(); });
-      out.on('error', reject);
-      res.on('error', reject);
-    });
-    req.on('error', reject);
-    if (signal) signal.addEventListener('abort', () => req.destroy(new Error('cancelled')), { once: true });
-  });
-}
-
 async function downloadModels(emit) {
   const md = modelsDir();
-  const jobs = [[VAD_URL, path.join(md, VAD_NAME), 0, 0.02], [MODEL_URL, path.join(md, MODEL_NAME), 0.02, 1]];
+  const jobs = [[VAD, path.join(md, VAD_NAME)], [MODEL, path.join(md, MODEL_NAME)]].filter(([, dest]) => !fs.existsSync(dest));
+  const total = jobs.reduce((a, [m]) => a + m.size, 0);
+  let got = 0, last = 0;
   try {
-    for (const [url, dest, a, b] of jobs) {
-      if (fs.existsSync(dest)) continue;
-      await download(url, dest, (p) => emit({ state: 'downloading', pct: a + (b - a) * p }));
+    for (const [m, dest] of jobs) {
+      await download(m.url, dest, m, (n) => { got += n; const t = Date.now(); if (t - last > 250) { last = t; emit({ state: 'downloading', pct: Math.min(1, got / total) }); } });
     }
     emit({ state: 'ready', pct: 1 });
   } catch (e) { emit({ state: 'error', error: e.message }); }
