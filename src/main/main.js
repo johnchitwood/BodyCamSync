@@ -158,6 +158,7 @@ app.whenReady().then(() => {
   else win.webContents.once('did-finish-load', () => { if (!store.ids().length) copyInstalledCases(false); });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
+app.on('will-quit', () => { stopSpeech(); });
 app.on('window-all-closed', () => { jobs.cancelProxies(); jobs.cancelHash(); verify.cancel(); exhibits.cancel(); vision.cancel(); setTimeout(() => { require('./staging').sweep(); app.quit(); }, 300); });
 
 // ---------- IPC ----------
@@ -186,10 +187,20 @@ const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch (_) { 
 
 let openId = null; // the case now on screen
 
+// Transcripts and speaker identification go on for a case that is no longer on screen.
+const stopSpeech = (id) => Promise.all([transcribe.cancel(id), speakers.cancel(id)]);
+// Once a case's automatic run has ended by itself or was stopped by the user, it doesn't start by itself again.
+function endAuto(id, kind) {
+  const p = store.load(id);
+  if (p && p.autoSpeech && p.autoSpeech[kind]) store.update(id, (q) => { q.autoSpeech = { ...q.autoSpeech, [kind]: false }; });
+}
+function speechEvents(kind, channel) { return (m) => { if (m.state === 'finished') endAuto(m.projectId, kind); send(channel, m); }; }
+
 // Work still running for a case would hold its files open while they are being moved.
 async function stopJobs(id) {
+  await stopSpeech(id);
   if (id !== openId) return;
-  transcribe.cancel(); speakers.cancel(); jobs.cancelProxies(); jobs.cancelHash(); verify.cancel(); exhibits.cancel(); vision.cancel(); listening.cancel();
+  jobs.cancelProxies(); jobs.cancelHash(); verify.cancel(); exhibits.cancel(); vision.cancel(); listening.cancel();
   await new Promise((r) => setTimeout(r, 600));
 }
 
@@ -226,6 +237,8 @@ ipcMain.handle('project:open', async (_e, target, opts = {}) => {
       if (!files.length) throw new Error('No video files found in the selection.');
       folder = media.commonDir(files);
     }
+    // "Re-analyze" replaces the sound files these are reading.
+    if (opts.force) await stopSpeech(files ? store.idForFiles(files) : store.idFor(folder));
     const from = opts.force ? { folder } : await offerEarlierWork(folder, files);
     const project = await analyzer.analyze(from.folder, { emit: (m) => send('analysis:progress', m), force: !!opts.force, files, notFrom: from.notFrom });
     openId = project.id;
@@ -248,6 +261,7 @@ ipcMain.handle('case:add', async (_e, id, target) => {
     const leftOut = left.map((x) => ({ name: path.basename(x.path), reason: x.reason }));
     if (!add.length) return { ok: true, project: null, already, leftOut };
     const project = await analyzer.analyze(p.folder, { emit: (m) => send('analysis:progress', m), files: p.selection || null, add });
+    transcribe.again(id); speakers.again(id); // jobs still running for this case take in the new cameras too
     openId = project.id;
     return { ok: true, project: analyzer.decorate(project), already, leftOut };
   } catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
@@ -317,8 +331,9 @@ ipcMain.handle('case:restore', async (_e, id) => {
 });
 
 // Remove files the app made on this computer. Never touches originals, transcripts, speaker data or edits.
-ipcMain.handle('cache:clear', (_e, id, kinds = {}) => {
+ipcMain.handle('cache:clear', async (_e, id, kinds = {}) => {
   if (!/^[a-f0-9]{8,16}$/.test(String(id))) return false;
+  if (kinds.audio) await stopSpeech(id);
   const d = store.dir(id);
   if (kinds.proxies) fs.rmSync(path.join(d, 'proxies'), { recursive: true, force: true });
   if (kinds.audio) fs.rmSync(path.join(d, 'audio'), { recursive: true, force: true });
@@ -366,15 +381,15 @@ ipcMain.handle('hash:start', (_e, id) => {
 ipcMain.handle('hash:cancel', () => { jobs.cancelHash(); return true; });
 ipcMain.handle('transcript:status', () => transcribe.status());
 ipcMain.handle('transcript:get', (_e, id) => transcribe.getTranscripts(id));
-ipcMain.handle('transcript:start', (_e, id, opts) => { transcribe.transcribeProject(id, (m) => send('transcript:progress', m), { redo: !!(opts && opts.redo) }); return true; });
-ipcMain.handle('transcript:cancel', () => { transcribe.cancel(); return true; });
+ipcMain.handle('transcript:start', (_e, id, opts) => { transcribe.transcribeProject(id, speechEvents('transcript', 'transcript:progress'), { redo: !!(opts && opts.redo) }); return true; });
+ipcMain.handle('transcript:cancel', (_e, id) => { if (id) endAuto(id, 'transcript'); transcribe.cancel(id); return true; });
 ipcMain.handle('transcript:downloadModel', () => { transcribe.downloadModels((m) => send('transcript:model', m)); return true; });
 ipcMain.handle('review:get', (_e, id) => review.load(id));
 ipcMain.handle('review:save', (_e, id, data) => review.save(id, data));
-ipcMain.handle('speakers:status', () => speakers.status());
+ipcMain.handle('speakers:status', (_e, id) => ({ ...speakers.status(), running: speakers.busy(id) }));
 ipcMain.handle('speakers:get', (_e, id) => speakers.getSpeakers(id));
-ipcMain.handle('speakers:start', (_e, id) => { speakers.diarizeProject(id, (m) => send('speakers:progress', m)); return true; });
-ipcMain.handle('speakers:cancel', () => { speakers.cancel(); return true; });
+ipcMain.handle('speakers:start', (_e, id) => { speakers.diarizeProject(id, speechEvents('speakers', 'speakers:progress')); return true; });
+ipcMain.handle('speakers:cancel', (_e, id) => { if (id) endAuto(id, 'speakers'); speakers.cancel(id); return true; });
 ipcMain.handle('speakers:downloadModels', () => { speakers.downloadModels((m) => send('speakers:model', m)); return true; });
 ipcMain.handle('vision:status', () => vision.status());
 ipcMain.handle('vision:get', (_e, id) => vision.getResults(id));

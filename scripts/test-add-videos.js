@@ -45,11 +45,13 @@ const near = (a, b, ms = 5) => assert.ok(Math.abs(a - b) * 1000 <= ms, `${a} is 
   const early = cam(path.join(X, 'AnnEast_202505262159_BWC1-1.mp4'), 3); // sorts first, and starts earlier than the rest
   await test('an added video joins the same case, lined up, and nothing else moves', async () => {
     const steps = [];
+    store.update(id, (x) => { x.autoSpeech = { transcript: false, speakers: false }; }); // the first run is over
     p = await analyze(A, { emit: (m) => steps.push(m), add: [early] });
     assert.strictEqual(p.id, id);
     assert.deepStrictEqual(p.groups.map((g) => g.id), [...ids, gid(p, early)], 'camera letters changed');
     assert.ok(steps.some((m) => /of 3 camera pairs/.test(m.detail || '')), 'only pairs with the new camera should be compared');
     assert.strictEqual(start(p, early), 0);
+    assert.deepStrictEqual(p.autoSpeech, { transcript: true, speakers: true }, 'the new camera should be transcribed by itself');
     near(start(p, m1), 7); near(start(p, m2) - start(p, m1), gap, 0.001); near(p.addResult.moved, 7);
     assert.deepStrictEqual(p.addResult.cameras, [gid(p, early)]);
     assert.deepStrictEqual(p.droppedNudges, []); assert.strictEqual(p.nudges[gid(p, m2)], 0.05);
