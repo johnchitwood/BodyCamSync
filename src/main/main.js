@@ -269,23 +269,27 @@ ipcMain.handle('project:open', (_e, target, opts = {}) => prepare(async (signal,
 }));
 
 // Add videos, from any folder, to the case on screen. Everything saved for the case stays as it is.
-ipcMain.handle('case:add', async (_e, id, target) => {
+ipcMain.handle('case:add', (_e, id, target) => prepare(async (signal, emit) => {
+  const p = /^[a-f0-9]{8,16}$/.test(String(id)) ? store.load(id) : null;
+  if (!p) throw new Error('Open a case first.');
+  const left = [];
+  const picked = relink.describe(media.expandPaths(Array.isArray(target) ? target : [target], left));
+  const have = new Set(relink.caseFiles(p).map((f) => `${f.name}|${f.size}`));
+  const already = [], add = [];
+  for (const f of picked) { const k = `${f.name}|${f.size}`; if (have.has(k)) already.push(f.name); else { have.add(k); add.push(path.resolve(f.path)); } }
+  const leftOut = left.map((x) => ({ name: path.basename(x.path), reason: x.reason }));
+  if (!add.length) return { ok: true, project: null, already, leftOut };
+  const dropNewSound = analyzer.soundGuard(id);
   try {
-    const p = /^[a-f0-9]{8,16}$/.test(String(id)) ? store.load(id) : null;
-    if (!p) throw new Error('Open a case first.');
-    const left = [];
-    const picked = relink.describe(media.expandPaths(Array.isArray(target) ? target : [target], left));
-    const have = new Set(relink.caseFiles(p).map((f) => `${f.name}|${f.size}`));
-    const already = [], add = [];
-    for (const f of picked) { const k = `${f.name}|${f.size}`; if (have.has(k)) already.push(f.name); else { have.add(k); add.push(path.resolve(f.path)); } }
-    const leftOut = left.map((x) => ({ name: path.basename(x.path), reason: x.reason }));
-    if (!add.length) return { ok: true, project: null, already, leftOut };
-    const project = await analyzer.analyze(p.folder, { emit: (m) => send('analysis:progress', m), files: p.selection || null, add });
+    const project = await analyzer.analyze(p.folder, { emit, files: p.selection || null, add, signal });
     transcribe.again(id); speakers.again(id); // jobs still running for this case take in the new cameras too
     openId = project.id;
     return { ok: true, project: analyzer.decorate(project), already, leftOut };
-  } catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
-});
+  } catch (err) {
+    analyzer.discard(p.folder, p.selection || null); dropNewSound();
+    throw err;
+  }
+}));
 // Take a video that was added later back out of the case. The file, and any work on it, are kept.
 ipcMain.handle('case:removeAdded', (_e, id, file) => /^[a-f0-9]{8,16}$/.test(String(id)) && store.update(id, (p) => { p.added = (p.added || []).filter((x) => x !== file); }));
 

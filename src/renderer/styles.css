@@ -402,6 +402,8 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px;
 .file .f-hash { color: var(--text); font-size: 14px; font-stretch: 86%; overflow-wrap: anywhere; user-select: text; }
 .file .row { align-items: flex-start; }
 .file .btn { height: 26px; font-weight: 400; color: var(--text-3); }
+.file .inline-confirm .btn { height: 34px; font-weight: 700; }
+.file .btn.primary { color: var(--accent-ink); }
 
 /* ---------- gaps, moments, timer, listening ---------- */
 .an-row { padding-top: 13px; padding-bottom: 13px; border-top: 1px solid var(--line); }

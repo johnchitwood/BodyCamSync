@@ -103,6 +103,10 @@
       const bf = document.createElement('button');
       bf.className = 'btn small ghost'; bf.textContent = 'Open files…';
       bf.onclick = chooseFiles;
+      const ba = document.createElement('button');
+      ba.className = 'btn small'; ba.id = 'tb-add'; ba.innerHTML = `${I.plus(12)} Add videos…`;
+      ba.title = 'Add more videos to this case, from any folder. You can also drop them on this window.';
+      ba.onclick = () => addVideos();
       const all = document.createElement('button');
       all.className = 'btn small ghost'; all.id = 'tb-home'; all.textContent = 'All cases';
       all.title = 'Leave this case and go back to the start screen. Your work is saved.';
@@ -115,7 +119,7 @@
         w.onclick = () => { $$('.toast').filter((n) => !$('.toast-act', n)).forEach(hideToast); selectTab('files'); }; // notices would cover the list; one with an Undo stays
         actions.append(w);
       }
-      actions.append(st, all, bf, b);
+      actions.append(st, all, ba, bf, b);
       updateStatus();
     } else title.textContent = bcs.test ? 'BodyCamSync Test' : 'BodyCamSync';
   }
@@ -361,7 +365,16 @@
     S.engine.pause();
     await saveWork(); // save the last edit to the open case before leaving it
     if (mine !== opening) return false;
-    $('#proc-name').textContent = Array.isArray(folder) ? `${folder.length} selected files` : folder.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ');
+    const name = Array.isArray(folder) ? `${folder.length} selected files` : folder.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ');
+    const r = await showPreparing(mine, name, () => bcs.invoke('project:open', folder, opts));
+    if (r) enterWorkspace(r.project);
+    return !!r;
+  }
+
+  // The progress screen while `run` prepares a case. Resolves to its result, or to null once that failed, was cancelled,
+  // or another case was chosen instead (`mine` is this opening's number).
+  async function showPreparing(mine, name, run) {
+    $('#proc-name').textContent = name;
     $('#proc-error').hidden = true; $('#proc-back').hidden = true;
     $('#proc-cancel').hidden = false; $('#proc-cancel').disabled = false; $('#proc-cancel').textContent = 'Cancel';
     $$('.step').forEach((el) => { el.classList.remove('active', 'done'); $('.step-detail', el).textContent = ''; });
@@ -372,18 +385,63 @@
     const off = bcs.on('analysis:progress', setStep);
     const r = await run();
     off();
-    if (mine !== opening) return false; // another case was chosen meanwhile, and the screen is about that one
+    if (mine !== opening) return null; // another case was chosen meanwhile, and the screen is about that one
     P.stop('analysis');
     $('#proc-cancel').hidden = true;
-    if (r.cancelled) { if (r.adopted && S.project && r.adopted === S.project.id) backTo = 'welcome'; goBack(); return false; }
+    if (r.cancelled) { if (r.adopted && S.project && r.adopted === S.project.id) backTo = 'welcome'; goBack(); return null; }
     if (!r.ok) {
       $('#proc-progress').hidden = true;
       $('#proc-error').hidden = false; $('#proc-error').textContent = r.error;
       $('#proc-back').hidden = false; $('#proc-back').onclick = goBack;
-      return false;
+      return null;
     }
-    enterWorkspace(r.project);
-    return true;
+    return r;
+  }
+
+  // Add videos to the open case. Cameras already there keep their letters, positions and all work on them.
+  async function addVideos(paths) {
+    if ($('#app').dataset.view !== 'workspace' || !S.project) { toast('Open a case first, then add videos to it.'); return; }
+    if (S.compacting) { toast('Audio copies are being shrunk. Let it finish, or stop it first.', 5000); return; }
+    const list = paths || await bcs.invoke('dialog:openFiles', true);
+    if (!list || !list.length) return;
+    const mine = ++opening, id = S.project.id;
+    backTo = 'workspace';
+    const back = await leaveWorkspace();
+    if (mine !== opening) return;
+    const r = await showPreparing(mine, `Adding videos to ${S.project.name}`, () => bcs.invoke('case:add', id, list));
+    if (!r) return;
+    const names = (a) => a.slice(0, 3).join(', ') + (a.length > 3 ? `, and ${a.length - 3} more` : '');
+    const notes = [];
+    const left = [...r.leftOut.map((x) => x.name), ...(r.project ? r.project.addResult.notAdded.map((x) => x.name) : [])];
+    if (r.already.length) notes.push(`Already in this case: ${names(r.already)}.`);
+    if (left.length) notes.push(`Could not be opened, so not added: ${names(left)}.`);
+    if (!r.project) { goBack(); toast(notes.join(' ') || 'No videos were found to add.', 9000); return; }
+    enterWorkspace(r.project, { notes });
+    back();
+  }
+  // Before the open case is prepared again: save what is pending, and remember the moment on screen.
+  async function leaveWorkspace() {
+    S.engine.pause();
+    await saveWork(); await writePrefs();
+    const id = S.engine.activeId, was = S.cams.find((c) => c.id === id), local = was ? S.engine.T - was.start : 0;
+    return () => { const c = S.cams.find((x) => x.id === id); if (c) { selectCam(id); S.engine.seek(Math.max(0, c.start + local), { precise: true }); } };
+  }
+  async function removeAdded(file) {
+    const back = await leaveWorkspace();
+    await bcs.invoke('case:removeAdded', S.project.id, file);
+    if (await openFolder(S.project.selection || S.project.folder)) back();
+  }
+  // What to tell the reviewer about videos that were just added.
+  const fmtDelta = (s) => (s < 60 ? `${Math.round(s * 10) / 10} seconds` : hms(Math.round(s)));
+  function addedNotes({ files, cameras, moved }) {
+    const cams = cameras.map((id) => S.cams.find((c) => c.id === id)).filter(Boolean), out = [];
+    if (!files) return out;
+    const which = (l) => l.map((c) => c.shortLabel).join(', ');
+    out.push(`Added ${files} video${files === 1 ? '' : 's'}: ${which(cams)}.`);
+    const unsure = cams.filter((c) => ['estimate', 'weak', 'moderate'].includes((c.group.syncQuality || {}).level));
+    if (unsure.length) out.push(`Check the position of ${which(unsure)} under Advanced, Sync: the sound did not give a sure match.`);
+    if (moved > 0.0005) out.push(`The timeline now starts ${fmtDelta(moved)} earlier, so elapsed times are later by that much. Notes and transcripts moved with their cameras.`);
+    return out;
   }
 
   function cancelOpening() {
@@ -462,7 +520,7 @@
   };
   const savePrefs = debounce(writePrefs, 400);
 
-  function enterWorkspace(project) {
+  function enterWorkspace(project, extra = {}) {
     clearToasts(); // they were about the case before
     if (S.projectId !== project.id) { S.hash = { running: false, overall: 0, files: {} }; P.stop('hash'); }
     S.project = project; S.projectId = project.id;
@@ -504,10 +562,10 @@
     const add = project.addResult;
     const notes = [...(add ? addedNotes(add) : []), ...(extra.notes || [])];
     const miss = project.skipped || [];
-    if (miss.length) notes.push(`${miss.length} item${miss.length === 1 ? ' was' : 's were'} not opened: ${miss.slice(0, 3).map((x) => x.name).join(', ')}${miss.length > 3 ? ', …' : ''}. Listed under Advanced, Files.`);
+    if (miss.length && !add) notes.push(`${miss.length} item${miss.length === 1 ? ' was' : 's were'} not opened: ${miss.slice(0, 3).map((x) => x.name).join(', ')}${miss.length > 3 ? ', …' : ''}. Listed under Advanced, Files.`);
     const redo = (project.droppedNudges || []).map((d) => { const c = S.cams.find((x) => x.id === d.id); return c ? `${c.shortLabel} (${signedMs(d.seconds)})` : ''; }).filter(Boolean);
     if (redo.length) notes.push(`The new sync placed these cameras differently, so their manual adjustment was removed: ${redo.join(', ')}.`);
-    const unheard = skippedAudioNote(project);
+    const unheard = skippedAudioNote(add ? { groups: project.groups.filter((g) => add.cameras.includes(g.id)) } : project);
     if (notes.length) toast(notes.join(' '), 15000);
     if (unheard) toast(unheard, 15000);
     TX().reset();
@@ -517,7 +575,7 @@
     RP().reset();
     RP().load().then(() => { if (S.tab === 'report') renderPanel(); });
     VZ().reset();
-    TX().load().then(() => { if (S.project !== project) return; TX().autoStart(notes.join(' ')); VZ().load(); if (['transcript', 'report', 'playback'].includes(S.tab)) renderPanel(); CC().refresh(); updateTransport(); });
+    TX().load().then(() => { if (S.project !== project) return; TX().autoStart(); VZ().load(); if (['transcript', 'report', 'playback'].includes(S.tab)) renderPanel(); CC().refresh(); updateTransport(); });
     if (!S._trWired) { S._trWired = true; S.engine.on('time', throttle(() => TX().markNow(false), 250)); }
     // Make local copies in the background (they make seeking instant), and measure seek speed meanwhile.
     if (S.autoProxies) setTimeout(() => { if (S.project === project) maybeAutoProxies(); }, 2500);
@@ -798,6 +856,7 @@
       if (opts.length) h += `<div class="cr-opts">${opts.join('')}</div>`;
       h += `</div>`;
     });
+    h += `<button class="btn small" id="cams-add" style="margin-top:12px">${I.plus(12)} Add videos…</button><div class="hint" style="margin-top:6px">From any folder. Or drop them on this window.</div>`;
     const key = (k, what) => `<span class="kbd">${k}</span><span>${what}</span>`;
     h += `<div class="section-label group-title">Keyboard</div><div class="keys">
       ${key('Space', 'Play or pause')}${key('← →', 'One frame')}
@@ -1121,7 +1180,7 @@
     $('#proc-cancel').onclick = cancelOpening;
     bcs.on('menu:shortcuts', showShortcuts);
     renderTitlebar();
-    window.BCS.app = { S, openFolder, goHome, setMode, selectTab, selectCam, runBenchmark, hms, toast };
+    window.BCS.app = { S, openFolder, addVideos, goHome, setMode, selectTab, selectCam, runBenchmark, hms, toast };
     window.BCS.ctx = { S, hms, toast, debounce, selectCam, selectTab, renderPanel, tm: fmtTime, refreshTime: onTime, savePrefs };
     if (bcs.autotest) window.BCS.autotestReady = true;
   }
