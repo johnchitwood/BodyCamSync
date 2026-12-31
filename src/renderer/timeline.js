@@ -38,6 +38,13 @@
       engine.on('time', () => { this.dirty = true; this._follow(); });
       engine.on('active', () => { this.ensureVisible(); this.dirty = true; });
       engine.on('coverage', () => { this.dirty = true; });
+      canvas.addEventListener('keydown', (e) => {
+        const to = { PageUp: engine.T - 10, PageDown: engine.T + 10, End: engine.duration }[e.key];
+        if (to != null) { e.preventDefault(); e.stopPropagation(); engine.seek(to, { precise: true }); }
+      });
+      canvas.addEventListener('focus', () => this.describe());
+      let told = 0;
+      engine.on('time', () => { if (engine.playing) return; clearTimeout(told); told = setTimeout(() => this.describe(), 250); });
       const loop = () => { if (this.dirty) { this.dirty = false; this.draw(); } requestAnimationFrame(loop); };
       requestAnimationFrame(loop);
     }
@@ -58,6 +65,13 @@
     setClock(fn) { this.clock = fn; this.dirty = true; }                   // (T) => time of day, or null
     setSpans(spans) { this.spans = spans || []; this.dirty = true; } // when the person or thing picked in the Find tab is seen
     fit() { this.v0 = 0; this.v1 = Math.max(1, this.engine.duration); this.dirty = true; }
+    // For screen readers: where the timeline stands, as a slider. Left alone while playing, so it isn't read out constantly.
+    describe() {
+      const at = window.BCS.fmtTime(this.engine.T), end = window.BCS.fmtTime(this.engine.duration), tod = this.clock && this.clock(this.engine.T);
+      this.c.setAttribute('aria-valuemax', String(Math.round(this.engine.duration)));
+      this.c.setAttribute('aria-valuenow', String(Math.round(this.engine.T)));
+      this.c.setAttribute('aria-valuetext', `${tod ? tod + ', ' : ''}${at} of ${end}`);
+    }
     invalidate() { this.dirty = true; }
     // Advanced menu: functions, so flags and silences follow sync changes. flags: [{ t, n }], silences(cam): [{ s, e }]
     setAnalysis({ flags, silences }) { this.flags = flags; this.silences = silences; this.dirty = true; }

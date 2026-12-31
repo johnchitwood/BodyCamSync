@@ -82,7 +82,7 @@
   // ---------- review persistence ----------
   let saveTimer = 0, pending = null;
   function persist() {
-    clearTimeout(saveTimer);
+    clearTimeout(saveTimer); window.BCS.menuState();
     const S = C().S; if (!S.project) return;
     const id = S.project.id, review = TR.review; // the case being edited, even if another one is opened meanwhile
     pending = () => { pending = null; clearTimeout(saveTimer); return bcs.invoke('review:save', id, review); };
@@ -226,7 +226,7 @@
     // Before anyone's voice has been told apart, the best answer to "who" is whose camera heard it.
     const who = p || l.cluster != null || voices
       ? `<button class="spk-chip ${p ? '' : 'none'}" data-act="speaker" title="${p && p.auto ? 'Detected voice, not named yet. Click to name or change' : 'Change speaker'}">${esc(p ? displayName(p) : 'Unassigned')}${p && p.auto ? '<em>(unconfirmed)</em>' : ''}</button>`
-      : `<span class="tl-cam">${esc(l.cam.shortLabel)}</span>`;
+      : `<span class="tl-cam" title="${esc(l.cam.shortLabel)}">${esc(l.cam.shortLabel)}</span>`;
     const also = l.alts.length ? ` title="Also picked up by ${esc(l.alts.map((a) => a.cam.shortLabel + (a.mic ? ' (' + a.mic + ')' : '')).join(', '))}"` : '';
     const more = `<span${also}>${l.n == null ? '' : `Page ${pageOf(l)}, line ${lineOnPage(l)}, `}${esc(l.cam.shortLabel)}${l.mic && l.cam.group.tracks.filter((t) => !t.silent).length > 1 ? `, ${esc(l.mic)}` : ''}${l.alts.length ? ` and ${l.alts.length} more` : ''}</span><button class="pen" data-act="edit">Edit</button>`;
     return `<div class="tl ${l.deleted ? 'deleted' : ''} ${editing ? 'editing' : ''} ${TR.sel.has(editKeyOf(l)) ? 'sel' : ''}" data-i="${i}">
@@ -370,9 +370,15 @@
 
   // With a target (the entry a notice's Undo button belongs to), only that change is undone; if newer
   // changes have been made since, or another case is open, say so instead of undoing something else.
+  const undoable = (x) => x.kind === 'voice' || (x.kind === 'merge' || x.kind === 'remove') && x.snap || x.kind === 'notsame' || (x.prev !== undefined && x.key);
+  // The newest correction that can be undone, with the name Undo gives it in the Edit menu
+  function lastChange() {
+    const log = (TR.review && TR.review.log) || [];
+    for (let i = log.length - 1; i >= 0; i--) if (undoable(log[i])) return { at: log[i].at, label: { voice: 'Name Voice', merge: 'Merge People', remove: 'Remove Person', notsame: 'Not the Same Person' }[log[i].kind] || 'Transcript Change' };
+    return null;
+  }
   function undoLast(target) {
     const log = TR.review.log;
-    const undoable = (x) => x.kind === 'voice' || (x.kind === 'merge' || x.kind === 'remove') && x.snap || x.kind === 'notsame' || (x.prev !== undefined && x.key);
     let i = log.length - 1;
     while (i >= 0 && !undoable(log[i])) i--;
     if (i < 0) { C().toast('Nothing to undo'); return false; }
@@ -1116,16 +1122,6 @@
     if (C().S.tab === 'transcript') fillStatus();
   });
 
-  // ⌘Z inside the transcript tab
-  document.addEventListener('keydown', (e) => {
-    const S = C() && C().S; if (!S || S.tab !== 'transcript') return;
-    if ((e.metaKey || e.ctrlKey) && (e.key === 'z' || e.key === 'Z') && !e.shiftKey) {
-      const tag = (e.target.tagName || '').toLowerCase();
-      if (tag === 'textarea' || tag === 'input') return; // let text fields undo typing
-      e.preventDefault(); undoLast();
-    }
-  });
-
   window.BCS = window.BCS || {};
-  window.BCS.transcript = { reset, load, autoStart, flush, panel, markNow, TR, buildLines, exportText, exportWord, wordModel, fillLangs, fillList, mergePeople, undoLast, persist, personNamed };
+  window.BCS.transcript = { reset, load, autoStart, flush, panel, markNow, TR, buildLines, exportText, exportWord, wordModel, fillLangs, fillList, mergePeople, undoLast, lastChange, persist, personNamed };
 })();

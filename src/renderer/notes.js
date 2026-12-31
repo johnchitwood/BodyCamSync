@@ -73,6 +73,7 @@
   const numbered = () => sorted().map((b, i) => ({ id: b.id, t: at(b), title: b.title, n: i + 1 }));
   function marks() {
     const tl = S().timeline;
+    window.BCS.menuState();
     if (tl) { tl.setNotes(numbered()); tl.setRange(N.in, N.out); tl.setClock(N.clock ? clockText : null); }
   }
   function changed() {
@@ -120,13 +121,16 @@
     markId = null;
     const box = $('#mark-box'); box.hidden = true; box.innerHTML = '';
   }
+  // Undo only acts on the case the change was made in, and only once that case's saved work has been read
+  function undoable(fn) { const pid = S().project.id; return () => (S().project && S().project.id === pid && N.ready ? fn() : false); }
   function removeBookmark(id) {
     const i = N.bookmarks.findIndex((b) => b.id === id); if (i < 0) return;
     if (markId === id) closeMark();
     if (N.editing === id) N.editing = null;
-    const [b] = N.bookmarks.splice(i, 1); const pid = S().project.id;
+    const [b] = N.bookmarks.splice(i, 1);
     save('bookmarks'); changed();
-    C().toast('Mark removed', 7000, { label: 'Undo', fn: () => { if (!S().project || S().project.id !== pid) return; N.bookmarks.push(b); save('bookmarks'); changed(); } });
+    const u = window.BCS.undo.add('Remove Mark', undoable(() => { if (!N.bookmarks.some((x) => x.id === b.id)) N.bookmarks.push(b); save('bookmarks'); changed(); }));
+    C().toast('Mark removed', 7000, { label: 'Undo', fn: () => window.BCS.undo.run(u) });
   }
   function jump(b) {
     S().engine.seek(at(b), { precise: true });
@@ -169,17 +173,19 @@
     const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(N.draft.cdate || ''), t = /^(\d\d):(\d\d)(?::(\d\d))?/.exec(N.draft.ctime || '');
     if (!c) { C().toast('No camera was recording at this moment. Move to a moment with footage.'); return; }
     if (!m || !t) { C().toast('Enter both the date and the time.'); return; }
+    const was = N.clock;
     N.clock = { epoch: Date.UTC(+m[1], +m[2] - 1, +m[3], +t[1], +t[2], +(t[3] || 0)), camId: c.id, local: T - c.start, t: T, source: N.draft.csrc, setAt: Date.now() };
     N.clockOpen = false; save('clock'); changed();
+    if (was) window.BCS.undo.add('Change Time of Day', undoable(() => { N.clock = was; save('clock'); changed(); }));
   }
   function clearClock() {
-    const was = N.clock, mine = N;
+    const was = N.clock;
     N.clock = null; save('clock'); changed();
-    C().toast('Time of day removed', 8000, { label: 'Undo', fn: () => {
-      if (mine !== N) return;
+    const u = window.BCS.undo.add('Remove Time of Day', undoable(() => {
       if (N.clock) { C().toast('A new time of day has been set since, so that one was kept.', 6000); return; }
       N.clock = was; save('clock'); changed();
-    } });
+    }));
+    C().toast('Time of day removed', 8000, { label: 'Undo', fn: () => window.BCS.undo.run(u) });
   }
   // Jump to a time of day typed the way people write it: 22:14:05, 10:14 pm, 2214
   function parseTod(s) {
@@ -327,7 +333,7 @@
   function panel(p) {
     const was = document.activeElement && p.contains(document.activeElement) ? { id: document.activeElement.id, s: document.activeElement.selectionStart, v: document.activeElement.value } : null;
     const list = sorted();
-    p.innerHTML = `<div class="bar-row"><input id="bk-title" data-d="btitle" list="bk-list" placeholder="What happens here?" aria-label="What happens here?" style="border-bottom-color:transparent" value="${esc(N.draft.btitle || '')}" spellcheck="true"><button class="btn ghost" id="bk-add" title="Marks the moment on screen">Mark</button>${list.length ? '<button class="btn ghost" id="bk-export" title="Saves every marked moment as a Word table">Notes to Word</button>' : ''}</div>
+    p.innerHTML = `<div class="bar-row"><input id="bk-title" data-d="btitle" list="bk-list" placeholder="What happens here?" aria-label="What happens here?" style="border-bottom-color:transparent" value="${esc(N.draft.btitle || '')}" spellcheck="true"><button class="btn ghost" id="bk-add" title="Marks the moment on screen">Mark</button>${list.length ? '<button class="btn ghost" id="bk-export" title="Saves every marked moment as a Word table">Export to Word</button>' : ''}</div>
       <datalist id="bk-list">${SUGGEST.map((s) => `<option value="${s}">`).join('')}</datalist>
       <div class="bk-items">${list.map(bookmarkHtml).join('') || '<p style="padding:8px 0 14px">Press M at any moment to mark it. Each one gets a yellow number here, on the timeline and in the transcript.</p>'}</div>
       ${list.length ? '<p class="hint" style="padding:10px 0 14px">Your notes are kept out of every clip and still.</p>' : ''}

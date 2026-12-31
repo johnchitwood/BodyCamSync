@@ -12,6 +12,10 @@
     <header class="titlebar">
       <nav class="tb-menus" id="tb-menus" aria-label="Application menu" hidden>
         <button class="tb-menu" data-menu="file" title="File (Alt+F)">File</button>
+        <button class="tb-menu" data-menu="edit" title="Edit (Alt+E)">Edit</button>
+        <button class="tb-menu" data-menu="view" title="View (Alt+V)">View</button>
+        <button class="tb-menu" data-menu="playback" title="Playback (Alt+P)">Playback</button>
+        <button class="tb-menu" data-menu="mark" title="Mark (Alt+M)">Mark</button>
         <button class="tb-menu" data-menu="help" title="Help (Alt+H)">Help</button>
       </nav>
       <span class="tag tb-test" id="tb-test" hidden title="Test version. It keeps its own copy of your cases, apart from the installed BodyCamSync.">TEST VERSION</span>
@@ -69,7 +73,7 @@
         <div class="stage-col">
           <div class="stage" id="stage"></div>
 
-          <div class="timeline-wrap"><div class="tl-resizer" id="tl-resizer" title="Drag to resize. Double-click to fit every camera."></div><canvas id="timeline"></canvas></div>
+          <div class="timeline-wrap"><div class="tl-resizer" id="tl-resizer" title="Drag to resize. Double-click to fit every camera."></div><canvas id="timeline" tabindex="0" role="slider" aria-label="Timeline" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></canvas></div>
         </div>
 
         <aside class="side">
@@ -79,9 +83,9 @@
               <div class="timecode-sub" id="timecode-sub">of 0:00</div>
             </div>
             <div class="transport">
-              <button class="play-btn" id="btn-play" title="Play or pause  Space"></button>
-              <button class="icon-btn" id="btn-back" title="Back one frame  ←"></button>
-              <button class="icon-btn" id="btn-fwd" title="Forward one frame  →"></button>
+              <button class="play-btn" id="btn-play" aria-label="Play" title="Play or pause  Space"></button>
+              <button class="icon-btn" id="btn-back" aria-label="Back one frame" title="Back one frame  ←"></button>
+              <button class="icon-btn" id="btn-fwd" aria-label="Forward one frame" title="Forward one frame  →"></button>
               <select id="speed" class="select speed" title="Playback speed" aria-label="Playback speed">
                 <option value="0.25">0.25×</option>
                 <option value="0.5">0.5×</option>
@@ -96,10 +100,10 @@
                 <input type="range" id="vol" min="0" max="1" step="0.01" value="1" aria-label="Volume">
               </div>
               <span class="grow"></span>
-              <button class="icon-btn" id="btn-cc" title="Show captions  C" aria-pressed="false"></button>
+              <button class="icon-btn" id="btn-cc" aria-label="Captions" title="Show captions  C" aria-pressed="false"></button>
               <div class="seg" id="mode-seg" role="group" aria-label="Layout">
-                <button class="icon-btn" data-mode="grid" title="All cameras the same size  G"></button>
-                <button class="icon-btn" data-mode="focus" title="One large picture  G"></button>
+                <button class="icon-btn" data-mode="grid" aria-label="All cameras the same size" title="All cameras the same size  G"></button>
+                <button class="icon-btn" data-mode="focus" aria-label="One large picture" title="One large picture  G"></button>
               </div>
               <button class="mark-btn" id="btn-mark" title="Mark this moment  M"></button>
             </div>
@@ -142,6 +146,7 @@
   <script src="timeline.js"></script>
   <script src="../shared/gaps.js"></script>
   <script src="../shared/keymoments.js"></script>
+  <script src="undo.js"></script>
   <script src="findings.js"></script>
   <script src="transcript.js"></script>
   <script src="captions.js"></script>

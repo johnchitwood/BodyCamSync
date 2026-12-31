@@ -43,13 +43,14 @@
     const log = list.map((s) => ({ at: Date.now(), kind: 'face', key: '', t: Math.round(s.t0 * 10) / 10, cam: s.cam_.shortLabel, from: '', to: note }));
     TX().TR.review.log.push(...log);
     changed();
-    C().toast(note, 7000, { label: 'Undo', fn: () => {
-      if (V.project !== id) { C().toast('Another case is open now, so that change was kept.'); return; }
+    const u = window.BCS.undo.add('Face Decision', () => {
+      if (V.project !== id) { C().toast('Another case is open now, so that change was kept.'); return false; }
       const G = book();
       for (const [k, yes, no] of before) { if (yes) G.yes[k] = yes; else delete G.yes[k]; if (no) G.no[k] = no; else delete G.no[k]; }
       const review = TX().TR.review; review.log = review.log.filter((e) => !log.includes(e));
       changed();
-    } });
+    });
+    C().toast(note, 7000, { label: 'Undo', fn: () => window.BCS.undo.run(u) });
   }
   const confirm = (list, pid) => decide(list, (F, k) => { F.yes[k] = pid; F.no[k] = (F.no[k] || []).filter((x) => x !== pid); }, `Confirmed as ${nameOf(pid)}${list.length > 1 ? ` in ${list.length} places` : ''}`);
   const reject = (list, pid) => decide(list, (F, k) => { delete F.yes[k]; F.no[k] = [...new Set([...(F.no[k] || []), pid])]; }, `Marked as not ${nameOf(pid)}`);
