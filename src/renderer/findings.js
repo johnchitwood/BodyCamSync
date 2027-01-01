@@ -13,7 +13,7 @@
 
   const F = {};
   function clear() {
-    Object.assign(F, { data: blank(), loadError: '', checks: null, checkError: '', checking: false, view: F.view || 'gaps', cat: 'all', show: 'open', draft: '', build: null, buildError: '', editing: null, _km: null });
+    Object.assign(F, { data: blank(), loadError: '', checks: null, checkError: '', checking: false, view: F.view || 'gaps', cat: 'all', show: 'open', draft: '', build: null, buildError: '', editing: null, ready: false, _km: null });
   }
   clear();
 
@@ -55,6 +55,7 @@
     const [f, l] = await Promise.all([bcs.invoke('findings:get', id), bcs.invoke('listening:status', id)]);
     if (S().project !== p) return;
     if (f.ok) F.data = Object.assign(blank(), f.data); else F.loadError = f.error;
+    F.ready = f.ok;
     if (l.ok) setUrls(l.data);
     refresh();
     F.checking = true;
@@ -206,10 +207,10 @@
       h += `<div class="an-measure"><div class="an-pick"><select class="select" id="an-from" aria-label="First event">${opts(from)}</select><span>to</span><select class="select" id="an-to" aria-label="Second event">${opts(to)}</select></div>
         <div class="an-span"><span class="an-big ${about ? 'about' : ''}">${about ? 'about ' : ''}${shortSpan(from, to)}</span><span class="hint">${long ? 'hours, minutes and seconds' : 'minutes and seconds'}</span></div>
         ${crossLoose(from, to) ? '<p class="warn" style="margin-top:10px">These events are on different cameras, and one was not firmly matched by sound. Check the alignment under Advanced, Sync, before relying on this time.</p>' : ''}</div>`;
-    } else h += '<div class="say"><p>Mark events as you watch, then read the time between any two.</p></div>';
-    h += `<div class="an-add"><input class="field" id="an-label" placeholder="Name this event" aria-label="Name this event" value="${esc(F.draft)}" spellcheck="true" maxlength="120"><button class="btn primary" id="an-mark">Mark this moment</button></div>
+    } else h += '<div class="say"><p>Add events as you watch, then read the time between any two.</p></div>';
+    h += `<div class="an-add"><input class="field" id="an-label" placeholder="Name this event" aria-label="Name this event" value="${esc(F.draft)}" spellcheck="true" maxlength="120"><button class="btn primary" id="an-mark">Add event</button></div>
       <div class="an-filter">${PRESETS.map((p) => `<button class="chipbtn" data-preset="${esc(p)}">${esc(p)}</button>`).join('')}</div>
-      <p class="hint" style="padding-bottom:12px">Pause on the exact frame and use the arrow keys before you mark. Events added from the transcript are good to about a second until you set them to the video.</p>`;
+      <p class="hint" style="padding-bottom:12px">Pause on the exact frame and use the arrow keys before you add an event. Events added from the transcript are good to about a second until you set them to the video.</p>`;
     ev.forEach((e, i) => {
       const name = F.editing === e.id ? `<input class="field" id="an-rename" aria-label="Event name" value="${esc(e.label)}" maxlength="120">` : `<div class="an-h">${esc(e.label)}</div>`;
       h += `<div class="an-row an-event"><span><span class="no ev">${i + 1}</span></span><div>${name}<div class="an-sub">${i ? `${approx(ev[i - 1], e) ? 'About ' : ''}${shortSpan(ev[i - 1], e)} after ${i}` : 'First event'}${e.cam ? `, ${esc(e.cam.shortLabel)} at ${tm(e.local)} in its file` : ', no camera was recording here'}</div></div>
@@ -284,19 +285,24 @@
     return out.join('\n') + '\n';
   }
 
+  async function saveText() {
+    const r = await bcs.invoke('findings:export', `Analysis - ${S().project.name}.txt`, exportText());
+    if (!r.ok) C().toast('The analysis could not be saved: ' + r.error, 8000); else if (r.data) C().toast('Analysis saved');
+  }
+
   // ---------- the panel ----------
   const VIEWS = { gaps: ['Gaps', viewGaps], moments: ['Moments', viewMoments], timer: ['Timer', viewTimer], listening: ['Listening', viewListening] };
   function panel(p) {
     const s = S(), e = s.engine;
     // typing survives the panel being redrawn by playback or background work
     const was = document.activeElement, typing = was && p.contains(was) && ['an-label', 'an-rename'].includes(was.id) ? { id: was.id, v: was.value, a: was.selectionStart, b: was.selectionEnd } : null;
-    p.innerHTML = `<div class="adv-head"><h2>${VIEWS[F.view][0]}</h2><button class="btn ghost" id="an-export" title="Saves the timer events, confirmed moments and gaps to one text file">Save notes…</button></div>
+    p.innerHTML = `<div class="adv-head"><h2>${VIEWS[F.view][0]}</h2><button class="btn ghost" id="an-export" title="Saves the timer events, confirmed moments and gaps to one text file">Save analysis…</button></div>
       ${F.loadError ? `<p class="bad">The saved analysis for this case could not be read, so it is not shown and nothing will be overwritten: ${esc(F.loadError)}</p>` : ''}${VIEWS[F.view][1]()}`;
     const on = (sel, fn) => { const el = $(sel, p); if (el) el.onclick = fn; };
     const each = (sel, fn) => $$(sel, p).forEach((b) => { b.onclick = () => fn(b); });
     const go = (t, camId, play) => { e.seek(Math.max(0, t), { precise: true }); if (camId) C().selectCam(camId); if (play && !e.playing) e.play(); };
 
-    on('#an-export', async () => { const r = await bcs.invoke('findings:export', `Analysis - ${s.project.name}.txt`, exportText()); if (!r.ok) C().toast('The notes could not be saved: ' + r.error, 8000); else if (r.data) C().toast('Notes saved'); });
+    on('#an-export', saveText);
     on('#an-totr', () => window.BCS.app.selectTab('transcript'));
 
     const gl = F.view === 'gaps' ? gapList() : [];
@@ -318,6 +324,8 @@
     const pick = () => { if (!canEdit()) return; F.data.measure = { from: $('#an-from', p).value, to: $('#an-to', p).value }; save(); };
     ['#an-from', '#an-to'].forEach((q) => { const el = $(q, p); if (el) el.onchange = pick; });
     const byId = (id) => F.data.events.find((x) => x.id === id);
+    // Undo only acts on the case the change was made in, and only once its saved analysis has been read
+    const pid = s.project.id, undoable = (fn) => () => (S().project && S().project.id === pid && F.ready ? fn() : false);
     each('[data-event]', (b) => { const x = events().find((q) => q.id === b.dataset.event); go(x.T, x.cam && x.camId); });
     each('[data-rename]', (b) => { if (!canEdit()) return; F.editing = b.dataset.rename; C().renderPanel(); setTimeout(() => { const el = $('#an-rename'); if (el) { el.focus(); el.select(); } }, 150); });
     const rn = $('#an-rename', p);
@@ -331,13 +339,15 @@
       if (!canEdit()) return;
       const x = byId(b.dataset.set), old = { ...x };
       Object.assign(x, anchor(e.T), { src: 'video' }); save();
-      C().toast(`Moved “${x.label}” to ${tm(e.T)}`, 7000, { label: 'Undo', fn: () => { const y = byId(old.id); if (y) { Object.assign(y, old); save(); } } });
+      const u = window.BCS.undo.add('Move Timer Event', undoable(() => { const y = byId(old.id); if (y) { Object.assign(y, old, { label: y.label }); save(); } }));
+      C().toast(`Moved “${x.label}” to ${tm(e.T)}`, 7000, { label: 'Undo', fn: () => window.BCS.undo.run(u) });
     });
     each('[data-del]', (b) => {
       if (!canEdit()) return;
-      const x = byId(b.dataset.del), proj = s.project;
+      const x = byId(b.dataset.del);
       F.data.events = F.data.events.filter((q) => q !== x); save();
-      C().toast(`Deleted “${x.label}”`, 8000, { label: 'Undo', fn: () => { if (S().project === proj && !byId(x.id)) { F.data.events.push(x); save(); } } });
+      const u = window.BCS.undo.add('Delete Timer Event', undoable(() => { if (!byId(x.id)) { F.data.events.push(x); save(); } }));
+      C().toast(`Deleted “${x.label}”`, 8000, { label: 'Undo', fn: () => window.BCS.undo.run(u) });
     });
 
     each('[data-hear]', (b) => { e.setClearer(b.dataset.hear === '1'); refresh(); });
@@ -356,5 +366,5 @@
   function render(p) { const y = p.scrollTop; F.view = S().tab; panel(p); p.scrollTop = y; }
   function linesChanged() { if (C() && S().project && S().tab === 'moments') refresh(); }
 
-  window.BCS.findings = { open, render, linesChanged, F, gapList, moments, events, exportText, addEvent, make };
+  window.BCS.findings = { open, render, linesChanged, F, gapList, moments, events, exportText, saveText, addNow: () => addEvent(F.draft, anchor(S().engine.T), 'video'), addEvent, make };
 })();

@@ -73,20 +73,23 @@
   };
   const IS_MAC = bcs.platform === 'darwin';
   document.documentElement.dataset.platform = bcs.platform;
-  // Windows/Linux: File and Help in the title bar, since the system menu bar is hidden there.
+  // The window buttons and the title bar's height stay the same size on screen whatever the text size is.
+  const fitSize = () => document.documentElement.style.setProperty('--z', String(bcs.size() || 1));
+  fitSize(); window.addEventListener('resize', fitSize); bcs.on('view:size', (z) => { fitSize(); $$('.toast').filter((n) => $('.toast-msg', n).textContent.startsWith('Text size ')).forEach((n) => n.remove()); toast(`Text size ${Math.round(z * 100)}%`, 1800); });
+  // Windows/Linux: the menus are in the title bar, since the system menu bar is hidden there.
   if (!IS_MAC) {
     const nav = $('#tb-menus'); nav.hidden = false;
     const pop = (btn) => { const r = btn.getBoundingClientRect(); bcs.invoke('menu:popup', btn.dataset.menu, r.left, r.bottom); };
-    nav.querySelectorAll('.tb-menu').forEach((btn) => { btn.onclick = () => pop(btn); });
+    nav.querySelectorAll('.tb-menu').forEach((btn) => { btn.onclick = () => pop(btn); btn.onmousedown = (e) => e.preventDefault(); }); // the cursor stays in its text field, for Cut, Copy and Paste
     document.addEventListener('keydown', (e) => {
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      const k = e.key.toLowerCase(); const btn = k === 'f' ? nav.querySelector('[data-menu="file"]') : k === 'h' ? nav.querySelector('[data-menu="help"]') : null;
+      const k = e.key.toLowerCase(), btn = [...nav.children].find((b) => b.dataset.menu[0] === k);
       if (btn) { e.preventDefault(); pop(btn); }
     });
   }
   window.BCS_KEYS = { mod: IS_MAC ? '⌘' : 'Ctrl+', shift: IS_MAC ? '⇧' : 'Shift' };
   function setView(v) {
-    $('#app').dataset.view = v; renderTitlebar();
+    $('#app').dataset.view = v; renderTitlebar(); menuState();
   }
 
   function renderTitlebar() {
@@ -98,10 +101,10 @@
       const st = document.createElement('span');
       st.className = 'tb-status'; st.id = 'tb-status'; st.hidden = true;
       const b = document.createElement('button');
-      b.className = 'btn small ghost'; b.textContent = 'Open folder…';
+      b.className = 'btn small ghost tb-open'; b.textContent = 'Open folder…';
       b.onclick = chooseFolder;
       const bf = document.createElement('button');
-      bf.className = 'btn small ghost'; bf.textContent = 'Open files…';
+      bf.className = 'btn small ghost tb-open'; bf.textContent = 'Open files…';
       bf.onclick = chooseFiles;
       const ba = document.createElement('button');
       ba.className = 'btn small'; ba.id = 'tb-add'; ba.innerHTML = `${I.plus(12)} Add videos…`;
@@ -522,7 +525,7 @@
 
   function enterWorkspace(project, extra = {}) {
     clearToasts(); // they were about the case before
-    if (S.projectId !== project.id) { S.hash = { running: false, overall: 0, files: {} }; P.stop('hash'); }
+    if (S.projectId !== project.id) { window.BCS.undo.reset(); S.hash = { running: false, overall: 0, files: {} }; P.stop('hash'); }
     S.project = project; S.projectId = project.id;
     P.stop('proxy');
     S.cams = buildCams(project);
@@ -598,20 +601,25 @@
       const cap = document.createElement('div'); cap.className = 'tile-cap';
       cap.innerHTML = `<span class="cap-l"><span class="t-label">${esc(c.shortLabel)}</span><span class="spk">${I.speaker(16)}<i>Sound on</i></span><span class="tag t-tag" hidden title="This picture is a smaller copy kept on this computer. The original file is unchanged."></span><span class="tag t-filtered" hidden title="You are hearing a filtered listening copy, not the original sound. Change it under Advanced, Listening.">Filtered sound</span></span><span class="t-time"></span>`;
       t.append(view, cap);
+      t.tabIndex = 0; t.setAttribute('role', 'button');
+      t.addEventListener('keydown', (e) => { if (e.target === t && (e.key === 'Enter' || (e.key === ' ' && tabbing))) { e.preventDefault(); e.stopPropagation(); selectCam(c.id); } });
       t.addEventListener('click', () => selectCam(c.id));
       t.addEventListener('dblclick', () => { selectCam(c.id); setMode(S.mode === 'grid' ? 'focus' : 'grid'); });
-      c.tile = t;
+      c.tile = t; nameTile(c);
       c.video.addEventListener('waiting', () => { if (S.engine.playing) t.classList.add('loading'); });
       ['playing', 'canplay', 'seeked', 'pause'].forEach((ev) => c.video.addEventListener(ev, () => t.classList.remove('loading')));
       stage.append(t);
     }
   }
 
+  // What a screen reader says for a picture: whose it is, and whether it has anything to show now
+  function nameTile(c) { c.tile.setAttribute('aria-label', c.shortLabel + (c.tile.classList.contains('out') ? ', no footage at this moment' : '')); }
+
   function layoutStage() {
     const stage = $('#stage');
     if (!S.cams.every((c) => c.tile)) return;
     const vis = S.cams.filter((c) => c.visible);
-    for (const c of S.cams) { c.tile.classList.toggle('hidden', !c.visible); c.tile.classList.toggle('active', c.id === S.engine.activeId); c.tile.classList.remove('main'); }
+    for (const c of S.cams) { c.tile.classList.toggle('hidden', !c.visible); c.tile.classList.toggle('active', c.id === S.engine.activeId); c.tile.setAttribute('aria-pressed', String(c.id === S.engine.activeId)); c.tile.classList.remove('main'); }
     stage.style.gridTemplateColumns = ''; stage.style.gridTemplateRows = '';
     const n = vis.length;
     if (!n) return;
@@ -642,7 +650,7 @@
     $$('#mode-seg button').forEach((b) => b.classList.toggle('on', b.dataset.mode === S.mode));
   }
 
-  function setMode(m) { S.mode = m; layoutStage(); savePrefs(); CC().update(); }
+  function setMode(m) { S.mode = m; menuState(); layoutStage(); savePrefs(); CC().update(); }
 
   // ---- captions ----------------------------------------------------------
   // Remembers the last "on" choice so the button and the C key restore it.
@@ -684,6 +692,9 @@
 
   // ---- transport ---------------------------------------------------------
   function updateTransport() {
+    menuState();
+    $('#btn-play').setAttribute('aria-label', S.engine.playing ? 'Pause' : 'Play');
+    S.timeline && S.timeline.describe();
     $('#btn-play').innerHTML = S.engine.playing ? I.pause(20) : I.play(20);
     $('#btn-back').innerHTML = I.frameBack(18);
     $('#btn-fwd').innerHTML = I.frameFwd(18);
@@ -721,7 +732,7 @@
       const cov = l >= 0 && l <= c.duration - 0.05;
       const timeEl = $('.t-time', c.tile);
       if (timeEl) timeEl.textContent = cov ? fmtTime(l) : '';
-      c.tile.classList.toggle('out', !cov);
+      if (c.tile.classList.contains('out') === cov) { c.tile.classList.toggle('out', !cov); nameTile(c); }
       if (!cov) { const e = $('.t-empty', c.tile); if (e) e.textContent = l < 0 ? `Starts in ${fmtTime(-l)}` : 'Recording ended'; }
     }
   }
@@ -737,7 +748,7 @@
     $('#btn-play').onclick = () => S.engine.toggle();
     $('#btn-back').onclick = () => S.engine.step(-1);
     $('#btn-fwd').onclick = () => S.engine.step(1);
-    $('#speed').onchange = (e) => { S.engine.setRate(parseFloat(e.target.value)); handBack(e.target); };
+    $('#speed').onchange = (e) => { S.engine.setRate(parseFloat(e.target.value)); menuState(); handBack(e.target); };
     $('#vol').oninput = (e) => { S.engine.setVolume(parseFloat(e.target.value)); updateTransport(); };
     $('#vol').onchange = (e) => handBack(e.target);
     $$('#mode-seg button').forEach((b) => { b.onclick = () => setMode(b.dataset.mode); });
@@ -755,12 +766,12 @@
     document.addEventListener('keydown', (e) => {
       if ($('#app').dataset.view !== 'workspace') return;
       const tag = (e.target.tagName || '').toLowerCase();
-      if (tag === 'input' && e.target.type !== 'range') return;
-      if (tag === 'select' || tag === 'textarea') return;
+      if (typingIn(e.target)) return;
       const k = e.key;
       if (tabbing && (tag === 'input' ? /^(Arrow|Home$|End$|Page)/.test(k) : k === ' ' && e.target.closest('button, a, summary, [role=button]'))) return;
       const meta = e.metaKey || e.ctrlKey;
-      if (meta && (k === 'f' || k === 'F')) { e.preventDefault(); selectTab('transcript'); setTimeout(() => { const q = $('#tr-q'); if (q) { q.focus(); q.select(); } }, 60); return; }
+      if (meta && (k === 'f' || k === 'F')) { e.preventDefault(); menuDo({ cmd: 'findText' }); return; }
+      if (meta && !e.shiftKey && (k === 'z' || k === 'Z')) { e.preventDefault(); undoNow('key'); return; }
       if (k === ' ') { e.preventDefault(); S.engine.toggle(); }
       else if (k === 'ArrowLeft') { e.preventDefault(); e.shiftKey ? S.engine.seek(S.engine.T - 1, { precise: true }) : S.engine.step(-1); }
       else if (k === 'ArrowRight') { e.preventDefault(); e.shiftKey ? S.engine.seek(S.engine.T + 1, { precise: true }) : S.engine.step(1); }
@@ -776,6 +787,44 @@
     });
   }
 
+  const typingIn = (el) => { const tag = ((el && el.tagName) || '').toLowerCase(); return (tag === 'input' && !['range', 'checkbox', 'radio', 'button'].includes(el.type)) || tag === 'select' || tag === 'textarea'; };
+
+  // ---------- menus ----------
+  // Undo can reach us twice for one press, from the key and from the menu that owns the same shortcut.
+  let undid = { by: '', at: 0 };
+  function undoNow(by) {
+    if (undid.by && undid.by !== by && Date.now() - undid.at < 500) return;
+    undid = { by, at: Date.now() };
+    if (typingIn(document.activeElement)) document.execCommand('undo');
+    else if (S.project && $('#app').dataset.view === 'workspace') window.BCS.undo.undo();
+  }
+  // Everything the menus can ask for (src/main/menus.js)
+  const COMMANDS = {
+    home: () => goHome(),
+    exportTranscript: () => TX().exportWord(), exportNotes: () => NT().exportNotes(), exportReport: () => RP().exportWord(), exportAnalysis: () => window.BCS.findings.saveText(),
+    findText: () => { selectTab('transcript'); setTimeout(() => { const q = $('#tr-q'); if (q) { q.focus(); q.select(); } }, 160); },
+    tab: (t) => { if (t === S.tab) menuSent = ''; selectTab(t); },
+    layout: () => setMode(S.mode === 'grid' ? 'focus' : 'grid'), captions: () => toggleCaptions(),
+    play: () => S.engine.toggle(), frame: (n) => S.engine.step(n), skip: (s) => S.engine.seek(S.engine.T + s, { precise: true }), start: () => S.engine.seek(0, { precise: true }),
+    rate: (r) => { S.engine.setRate(r); $('#speed').value = String(r); menuState(); }, camera: (id) => selectCam(id),
+    mark: () => NT().key('m'), clipStart: () => NT().key('i'), clipEnd: () => NT().key('o'),
+    timerEvent: () => { selectTab('timer'); window.BCS.findings.addNow(); },
+  };
+  function menuDo({ cmd, arg }) {
+    if (cmd === 'undo') { undoNow('menu'); return; }
+    if ($('#app').dataset.view === 'workspace' && S.project && Object.hasOwn(COMMANDS, cmd)) COMMANDS[cmd](arg);
+  }
+  // Tell the menus what to tick, dim and name. Sent only when something they show has changed.
+  let menuSent = '';
+  const menuState = debounce(() => {
+    const open = $('#app').dataset.view === 'workspace' && !!S.project;
+    const st = !open ? { open } : { open, tab: S.tab, mode: S.mode, captions: !!S.captions && S.captions !== 'off', rate: S.engine.rate, cams: S.cams.map((c) => ({ id: c.id, name: c.shortLabel })), active: S.engine.activeId,
+      undo: window.BCS.undo.label(), marks: NT().numbered().length, transcript: TX().TR.lines.length > 0, reports: RP().ready() };
+    const s = JSON.stringify(st);
+    if (s !== menuSent) { menuSent = s; bcs.invoke('menu:state', st); }
+  }, 120);
+  window.BCS.menuState = menuState;
+
   // ---------- side panel ----------
   // Used less often while reviewing, so these eight share the Advanced menu. The first four are drawn by findings.js.
   const ANALYSIS = ['gaps', 'moments', 'timer', 'listening'];
@@ -789,7 +838,7 @@
     $('#tab-advanced').classList.toggle('on', adv);
     VZ().marks();
     if (S.timeline) S.timeline.invalidate(); // timer events are drawn only while the Timer is open
-    renderPanel();
+    renderPanel(); menuState();
     if (t === 'transcript') { TX().TR.lastScroll = 0; TX().markNow(true); } // open at the line being spoken
   }
 
@@ -823,6 +872,7 @@
   const renderPanel = throttle(() => {
     const p = $('#panel');
     if (!S.project) return;
+    menuState();
     if (ANALYSIS.includes(S.tab)) { window.BCS.findings.render(p); return; }
     const scroll = p.scrollTop;
     ({ cameras: panelCameras, transcript: (el) => TX().panel(el), report: (el) => RP().panel(el), notes: (el) => NT().panel(el), find: (el) => VZ().panel(el), sync: panelSync, playback: panelPlayback, files: panelFiles }[S.tab])(p);
@@ -863,7 +913,9 @@
       ${key(`${window.BCS_KEYS.shift} ← →`, 'One second')}${key('J  L', 'Ten seconds')}
       ${key('1 to 9', 'Camera and sound')}${key('G', 'Grid or single view')}
       ${key('M', 'Mark this moment')}${key('I  O', 'Clip start and end')}
-      ${key('C', 'Captions')}${key('Tab', 'Next button; Space presses it')}</div>
+      ${key('C', 'Captions')}${key(`${window.BCS_KEYS.mod}Z`, 'Undo')}
+      ${key(`${window.BCS_KEYS.mod}+  −`, 'Larger or smaller text')}${key(`${window.BCS_KEYS.mod}0`, 'Normal text size')}
+      ${key('Tab', 'Next button; Space presses it')}</div>
       <p class="hint" style="margin:12px 0 4px">While you correct a transcript line:</p><div class="keys">
       ${key(`${window.BCS_KEYS.mod}J`, 'Hear the line again')}${key(`${window.BCS_KEYS.mod}K`, 'Play or pause')}</div>`;
     p.innerHTML = h;
@@ -1179,6 +1231,7 @@
     initAdvanced();
     $('#proc-cancel').onclick = cancelOpening;
     bcs.on('menu:shortcuts', showShortcuts);
+    bcs.on('menu:do', menuDo);
     renderTitlebar();
     window.BCS.app = { S, openFolder, addVideos, goHome, setMode, selectTab, selectCam, runBenchmark, hms, toast };
     window.BCS.ctx = { S, hms, toast, debounce, selectCam, selectTab, renderPanel, tm: fmtTime, refreshTime: onTime, savePrefs };

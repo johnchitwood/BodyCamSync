@@ -170,8 +170,12 @@ Rules every panel follows:
 - Panels are redrawn whole, so anything being typed is kept outside the page. A bookmark's words are saved as they are typed.
   A transcript correction waits, unsaved, in its line until Save or Cancel, including while another tab or case is open. It
   is not kept if the app is closed.
-- Removing a person, a match suggestion, a bookmark or the time of day happens at once and can be undone. Removing a person
-  and "Not the same" are also in Edit history.
+- Removing a person, a match suggestion, a bookmark, a timer event or the time of day happens at once and can be undone with
+  Undo (Ctrl+Z or ⌘Z) from any tab, one step at a time, until another case is opened or the app is closed
+  (`src/renderer/undo.js`). The Undo button in a notice is only a shortcut to it. Adding something is not in the list, so
+  Undo never takes away a note. Transcript corrections also stay in Edit history, and can be undone there on a later day.
+- Every command is in the menus (`src/main/menus.js`): the menu bar on a Mac, the title bar on Windows. Add new ones there too.
+- Text size (View menu) enlarges the whole window, from 80% to 200%, and is remembered. Check new layouts at 200%.
 - Notices stack; one never replaces another with different words. Whatever they report is also listed in Advanced → Files.
 - One case is opened at a time, and one transcribed; another waits its turn. Progress carries the case it belongs to and is ignored by any other.
 - Opening can be cancelled. New sound files are made aside and swapped in only when whole (`scripts/test-opening.js`).
@@ -187,7 +191,7 @@ Rules every panel follows:
 ## Analysis (Advanced menu)
 
 What you enter here (timed events, confirmed or dismissed moments) is kept in `findings.json` for the case. The file is
-created only when you enter something. "Save notes…" writes the timer events, confirmed moments and gaps to a text file.
+created only when you enter something. "Save analysis…" writes the timer events, confirmed moments and gaps to a text file.
 
 - **Gaps** (`src/shared/gaps.js`, `soundCheck` in `src/main/findings.js`): cameras that start late, stop early or were stopped
   and restarted (5 s or more), and sound tracks that go silent for 2 s or more. "No sound" means the samples are

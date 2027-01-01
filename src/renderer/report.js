@@ -323,5 +323,5 @@
   }
 
   window.BCS = window.BCS || {};
-  window.BCS.report = { reset, load, flush, panel, R };
+  window.BCS.report = { reset, load, flush, panel, R, ready: () => !!report(), exportWord: () => exportWord(report()) };
 })();

@@ -18,6 +18,7 @@ const transcribe = require('./transcribe');
 const speakers = require('./speakers');
 const review = require('./review');
 const updater = require('./updater');
+const menus = require('./menus');
 const casework = require('./casework');
 const exhibits = require('./exhibits');
 const verify = require('./verify');
@@ -64,6 +65,8 @@ function createWindow() {
     },
   });
   win.once('ready-to-show', () => win.show());
+  win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(size));
+  win.webContents.on('before-input-event', (e, input) => { const step = menus.sizeKey(input, IS_MAC); if (step != null) { e.preventDefault(); changeSize(step); } });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   if (DEBUG && process.env.BCS_AUTOTEST) {
     win.webContents.once('did-finish-load', () => {
@@ -76,25 +79,25 @@ function createWindow() {
 
 const REPO_URL = 'https://github.com/johnchitwood/BodyCamSync';
 
-// File and Help are shared by the application menu (macOS menu bar, keyboard shortcuts everywhere)
-// and the File / Help buttons drawn in our own title bar on Windows and Linux.
-function fileItems(withRecents) {
-  // Listing recent cases measures their folders on disk, so it is only built when the menu is opened.
-  const recents = withRecents ? store.recents().filter((r) => r.exists).slice(0, 10) : [];
-  return [
-    { label: 'Open Folder…', accelerator: 'CmdOrCtrl+O', click: () => send('menu:open') },
-    { label: 'Open Files…', accelerator: 'CmdOrCtrl+Shift+O', click: () => send('menu:openFiles') },
-    { label: 'Add Videos to This Case…', click: () => send('menu:addVideos') },
-    ...(withRecents ? [{ label: 'Open Recent', submenu: recents.length
-      ? recents.map((r) => ({ label: r.name.replace(/&/g, '&&'), click: () => send('menu:openRecent', r.selection || r.folder) }))
-      : [{ label: 'No recent cases', enabled: false }] }] : []),
-    { type: 'separator' },
-    { label: 'Search All Cases…', accelerator: 'CmdOrCtrl+Shift+F', click: () => send('menu:searchAll') },
-    { label: 'Back Up This Case’s Work…', click: () => send('menu:backup') },
-    { label: 'Restore Work from a Backup…', click: () => send('menu:restore') },
-    ...(testBuild.IS_TEST ? [{ type: 'separator' }, { label: 'Copy Cases from the Installed App…', click: () => copyInstalledCases(true) }] : []),
-    { type: 'separator' }, IS_MAC ? { role: 'close' } : { role: 'quit', label: 'Exit', accelerator: 'Alt+F4' },
-  ];
+// ---------- menus (src/main/menus.js) ----------
+let menuState = {};
+const menuHost = (withRecents) => ({
+  mac: IS_MAC, dev: testBuild.IS_TEST || DEBUG || !app.isPackaged, state: menuState, send, zoom: changeSize,
+  // Listing recent cases measures their folders on disk, so it is only done when the menu is opened.
+  recents: withRecents ? store.recents().filter((r) => r.exists).slice(0, 10).map((r) => ({ label: r.name.replace(/&/g, '&&'), click: () => send('menu:openRecent', r.selection || r.folder) })) : null,
+  fileExtras: testBuild.IS_TEST ? [{ type: 'separator' }, { label: 'Copy Cases from the Installed App…', click: () => copyInstalledCases(true) }] : [],
+  help: helpItems(),
+});
+
+// ---------- text size: everything in the window grows together, and the choice is remembered ----------
+const sizeFile = () => path.join(app.getPath('userData'), 'view.json');
+let size = 1;
+function loadSize() { try { size = menus.validSize(JSON.parse(fs.readFileSync(sizeFile(), 'utf8')).size); } catch (_) { size = 1; } }
+function changeSize(step) {
+  size = menus.nextSize(size, step);
+  if (win) win.webContents.setZoomFactor(size);
+  send('view:size', size);
+  try { fs.writeFileSync(sizeFile(), JSON.stringify({ size })); } catch (_) { /* it still applies until the app is closed */ }
 }
 // Test version only: bring in copies of the cases saved by the installed app. That app's own files are only read.
 const installedData = () => process.env.BCS_INSTALLED_DATA || path.join(app.getPath('appData'), 'BodyCamSync');
@@ -139,21 +142,14 @@ function helpItems() {
 }
 
 function buildMenu() {
-  const template = [
-    ...(IS_MAC ? [{ label: 'BodyCamSync', submenu: [{ label: 'About BodyCamSync', click: showAbout }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] }] : []),
-    { label: 'File', submenu: fileItems() },
-    // Without these entries a Mac has no keyboard shortcut for them in any text field.
-    { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
-    { label: 'View', submenu: [{ role: 'togglefullscreen' }, { type: 'separator' }, { role: 'toggleDevTools' }] },
-    { label: 'Window', submenu: [{ role: 'minimize' }, ...(IS_MAC ? [{ role: 'zoom' }] : [])] },
-    { role: 'help', label: 'Help', submenu: helpItems() },
-  ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  const appMenu = IS_MAC ? { label: 'BodyCamSync', submenu: [{ label: 'About BodyCamSync', click: showAbout }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] } : null;
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menus.bar(menuHost(false), appMenu)));
 }
 
 app.whenReady().then(() => {
   store.init(app.getPath('userData'));
   require('./staging').sweep(); // temporary copies left by a previous run
+  loadSize();
   buildMenu();
   createWindow();
   if (!testBuild.IS_TEST) updater.init(() => win);
@@ -487,11 +483,14 @@ ipcMain.handle('report:export', async (_e, suggested, doc) => {
 });
 // Kept for older renderers; the window buttons now keep one fixed, high-contrast colour.
 ipcMain.handle('ui:chrome', () => true);
-// Windows/Linux: the File and Help buttons in our title bar open these menus just below themselves.
+// What the page is showing, so the menus can tick, dim and name their items
+ipcMain.handle('menu:state', (_e, st) => { menuState = st && typeof st === 'object' ? st : {}; buildMenu(); return true; });
+// Windows/Linux: the menu buttons in our title bar open these menus just below themselves.
 ipcMain.handle('menu:popup', (_e, name, x, y) => {
-  const items = name === 'help' ? helpItems() : name === 'file' ? fileItems(true) : null;
+  const all = menus.templates(menuHost(name === 'file'));
+  const items = Object.hasOwn(all, name) ? all[name] : null;
   if (!items || !win) return false;
-  Menu.buildFromTemplate(items).popup({ window: win, x: Math.round(Number(x) || 0), y: Math.round(Number(y) || 0) });
+  Menu.buildFromTemplate(items).popup({ window: win, x: Math.round((Number(x) || 0) * size), y: Math.round((Number(y) || 0) * size) });
   return true;
 });
 ipcMain.handle('shell:reveal', (_e, p) => { shell.showItemInFolder(p); return true; });
